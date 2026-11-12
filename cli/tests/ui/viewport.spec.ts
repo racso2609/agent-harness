@@ -123,6 +123,53 @@ describe("scrollActionForKey", () => {
     expect(scrollActionForKey(key({ end: true }), "", 20, false)).toEqual({ kind: "bottom" });
   });
 
+  // R4. ctrl+e is the bottom key of every pager (less, vim, man), so it has to
+  // jump to the bottom here too. The mapping of the neighbouring keys is pinned in
+  // the same test: adding a key must not steal one that already means something.
+  it("jumps to the bottom with ctrl+e without disturbing the other keys", () => {
+    expect(scrollActionForKey(key({ ctrl: true }), "e", 20, false)).toEqual({ kind: "bottom" });
+
+    // The keys around it keep their meaning.
+    expect(scrollActionForKey(key({ pageUp: true }), "", 20, false)).toEqual({
+      kind: "by",
+      lines: 19,
+    });
+    expect(scrollActionForKey(key({ pageDown: true }), "", 20, false)).toEqual({
+      kind: "by",
+      lines: -19,
+    });
+    expect(scrollActionForKey(key({ upArrow: true }), "", 20, false)).toEqual({
+      kind: "by",
+      lines: 1,
+    });
+    expect(scrollActionForKey(key({ downArrow: true }), "", 20, false)).toEqual({
+      kind: "by",
+      lines: -1,
+    });
+    expect(scrollActionForKey(key({ ctrl: true }), "u", 20, false)).toEqual({
+      kind: "by",
+      lines: 10,
+    });
+    expect(scrollActionForKey(key({ ctrl: true }), "d", 20, false)).toEqual({
+      kind: "by",
+      lines: -10,
+    });
+    expect(scrollActionForKey(key({ home: true }), "", 20, false)).toEqual({ kind: "top" });
+    expect(scrollActionForKey(key({ end: true }), "", 20, false)).toEqual({ kind: "bottom" });
+  });
+
+  // The action is only half of it: the view has to land on the bottom and re-arm
+  // `follow`, so the next streamed delta keeps it there.
+  it("brings a scrolled-up view back to the bottom on ctrl+e", () => {
+    const total = 100;
+    const viewport = 20;
+    const scrolled = scrollBy(bottomView(), 40);
+
+    const view = nextView(key({ ctrl: true }), "e", scrolled, total, viewport, false);
+
+    expect(view).toEqual({ offset: 0, follow: true });
+  });
+
   it("returns null for anything else, so typing is never eaten", () => {
     expect(scrollActionForKey(none, "h", 20, false)).toBeNull();
     expect(scrollActionForKey(none, "", 20, false)).toBeNull();

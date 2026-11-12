@@ -17,6 +17,7 @@ Formato: skill `todo-format`. Historial: docs/journal/cli/.
 - **Los tests de lógica pura no cubren el cableado al render** — P5 · `Done when` en §P5
 - **Decidir si la expansión sobrevive al turno** — P5 · `Done when` en §P5
 - **Un mensaje de commit afirma el estado del padre, y hay que medirlo en el padre** — P5 · `Done when` en §P5
+- **La respuesta se cortaba y no se podía bajar hasta el final** — P5 · `Done when` en §P5
 - **Decidir si se reescribe el asunto del commit `ec23080`** — Deuda de proceso · `Done when` en §Deuda de proceso
 - **Detectar y mostrar la deriva entre `core/agents/` y `~/.racso-harness/agents/`** — P7 · `Done when` en §P7
 - **Resincronizar un agente de runtime sin pisar personalizaciones** — P7 · `Done when` en §P7
@@ -417,6 +418,20 @@ afirmación de un mensaje de commit sobre el comportamiento del padre se mide so
 `git archive <sha-padre>` y no sobre el árbol, y la próxima revisión de commit
 comprueba ese punto explícitamente.
 Depends on: nada.
+
+- [x] **La respuesta se cortaba y no se podía bajar hasta el final**
+  Una entrada alta se pintaba desde su principio o entera, el panel medía sus filas con
+  un corte por caracteres, la barra de estado podía ocupar dos filas y no había tecla
+  para volver al fondo con el foco en el input. Ahora `App.tsx#Line` pinta la ventana
+  (`rows.slice(cutTop, rows.length - cutBottom)`), la altura sale de
+  `countWrappedLines`/`blockRows` vía `scroll.ts#heightOf`, la barra se recorta a su
+  fila y `ctrl+e` vuelve al fondo. El plegado de una respuesta larguísima **no** está
+  hecho.
+  Done when: un test monta `App` con una entrada de más filas que el viewport y comprueba
+  que se pintan sus filas de la ventana y no su pie, y otro que `ctrl+e` vuelve al fondo
+  tras scrollear; no hay ninguna ruta que reserve con `estimateLines` para el panel.
+  Depends on: nada.
+  hecho: `cli/src/ui/tui/App.tsx#Line` y `cli/src/ui/tui/scroll.ts#heightOf` — ver [journal P5 corte](../docs/journal/cli/p5-transcript-cut.md)
 
 ## P6 — Continuación automática tras un hijo
 

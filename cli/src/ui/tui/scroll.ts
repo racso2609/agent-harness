@@ -10,8 +10,8 @@
 // Everything here is pure and free of ink/React: the arrow keys live in App.tsx
 // and only call these functions.
 
-import { collapse, type CollapsibleRole, estimateLines } from "./collapse";
-import { GAP, gapBefore } from "./layout";
+import { collapse, type CollapsibleRole } from "./collapse";
+import { GAP, countWrappedLines, gapBefore } from "./layout";
 
 // Scroll position of the transcript. `offset` counts visual lines the user has
 // scrolled up from the bottom (0 = pinned to the bottom), so it survives content
@@ -30,7 +30,20 @@ export const bottomView = (): ScrollView => ({ offset: 0, follow: true });
 // What the measurement needs to know about one entry. Kept structural (no import
 // from App.tsx) so the transcript type can be mapped onto it.
 export interface MeasuredLine {
-  role: string;
+role: string;
+// The blocks of an entry laid out for the pane, when the entry is drawn block
+// by block (the answer). Offering them lets the measurement count the rows the
+// render really paints -- glyphs and table grids included -- instead of
+// re-wrapping a flattened copy of the same text and hoping it agrees.
+blocks?: BlockLayout[];
+}
+
+// One block as the renderer lays it out: the visual rows it paints plus the
+// same block as one flat string. One function returns both, so the block can be
+// counted and cut at any width without a second layout rule.
+export interface BlockLayout {
+rows: string[];
+flat: string;
 }
 
 export interface HeightContext<T> {
@@ -54,8 +67,19 @@ const COLLAPSIBLE: Set<string> = new Set<CollapsibleRole>(["reasoning", "tool"])
 const HEADER_LINES = 1;
 
 // Visual height of a block of text at a given width.
+//
+// It wraps with the very function the pane paints with -- the rows a paragraph
+// is split into, the role glyph included -- so every row counted here is a row
+// `wrapText` draws. When the measurement had a cutter of its own the two
+// disagreed (characters vs words) and the pane charged fewer rows than it
+// painted, so the last line fell off the bottom.
 export const heightOfText = (text: string, width: number): number =>
-  estimateLines(text, width).length;
+countWrappedLines(text, width);
+
+// Rows one plain entry occupies. The glyph its role paints is decoration on the
+// row that already opens the entry, so it adds no column; the height is the wrap
+// of the text alone, which is the wrap the pane draws.
+const countEntryRows = (text: string, width: number): number => countWrappedLines(text, width);
 
 // Height in visual lines of one entry, gap above it included.
 export const heightOf = <T extends MeasuredLine>(
@@ -67,9 +91,17 @@ export const heightOf = <T extends MeasuredLine>(
   const text = context.textOf(line);
 
   if (!COLLAPSIBLE.has(line.role)) {
-    // Roles painted in full: only wrapping adds lines. An empty entry still needs
-    // one row, otherwise it would be invisible and could not be scrolled to.
-    return gap + Math.max(1, heightOfText(text, context.width));
+if (line.blocks) {
+// Block by block: `blockRows` keeps the glyph's columns out of the text it
+// wraps, so the rows it returns are exactly the rows the pane paints.
+const rows = line.blocks.reduce((sum, block) => sum + block.rows.length, 0);
+
+return gap + Math.max(1, rows);
+}
+
+// Roles painted in full: only wrapping adds lines. An empty entry still needs
+// one row, otherwise it would be invisible and could not be scrolled to.
+return gap + Math.max(1, countEntryRows(text, context.width));
   }
 
   const view = collapse({
@@ -83,7 +115,7 @@ export const heightOf = <T extends MeasuredLine>(
 
   if (!view.shown) return gap + HEADER_LINES;
 
-  return gap + HEADER_LINES + heightOfText(view.shown, context.width);
+return gap + HEADER_LINES + countEntryRows(view.shown, context.width);
 };
 
 export interface MeasuredEntries {

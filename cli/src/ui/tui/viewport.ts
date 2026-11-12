@@ -162,6 +162,11 @@ export const scrollActionForKey = (
 
   if (key.ctrl && input === "u") return { kind: "by", lines: halfPage(viewport) };
   if (key.ctrl && input === "d") return { kind: "by", lines: -halfPage(viewport) };
+// ctrl+e is the bottom key of every pager (less, vim, man), and it is needed
+// here because `end` never arrives while the input box has the keyboard: the
+// text branch of `useInput` keeps the key, so a user who is typing has no way
+// back down. ctrl+u keeps clearing the draft, so the bottom cannot ride on it.
+if (key.ctrl && input === "e") return { kind: "bottom" };
 
   // The approval box talks with the arrows, so they are not ours there.
   if (!approval) {

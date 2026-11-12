@@ -21,7 +21,7 @@ import {
 import { GLYPH, resolveTheme, type Role, type Theme } from "./theme";
 import { collapse } from "./collapse";
 import { backspaceDraft, backspaceKind, type Burst, pressBurst } from "./draft";
-import { fitColumns, gapBefore, truncateCell, wrapText } from "./layout";
+import { blockRows, fitColumns, truncateCell, wrapText } from "./layout";
 import { menuCommandLine, menuCompletion, menuQueryFor, menuView } from "./menu";
 import {
   bottomView,
@@ -205,7 +205,15 @@ export const App = ({
 
   // Latest scroll applier, kept in a ref so the mouse tap installed once can
   // use the current viewport without being re-attached on every render.
-  const scrollRef = useRef<(lines: number) => void>(() => {});
+const scrollRef = useRef<(deltas: number[]) => void>(() => {});
+// Offset the last scroll event of this commit asked for, written by both the
+// key handler and the mouse tap. A raw stdin chunk carries several wheel
+// notches and the arrow keys after them, and ink handles all of it before
+// React has re-rendered once: the state does not move yet, so every event has
+// to fold its delta into this ref instead of into the `view` of this frame, or
+// they all resolve to the same offset and only the last one survives. The
+// render clears it once the state has caught up with it.
+const offsetRef = useRef<number | null>(null);
   // Latest cancel callback, for the same reason: the tap is installed once and
   // would otherwise reach the prop of the render that installed it forever.
   // It carries the owner's answer back, because a click that stops nothing must
@@ -355,13 +363,18 @@ export const App = ({
     const scrolled = nextView(
       key,
       input,
-      effectiveView,
+      // Read inside the handler, never captured: ink keeps one closure per
+      // key, so a captured value would still be the one of the first render.
+      { offset: offsetRef.current ?? effectiveView.offset, follow: false },
       measured.total,
       viewportLines,
       approval != null || selection != null || prompt != null,
     );
 
+// eslint-disable-next-line no-console
+if (process.env.MEASURE_LOG) console.log("KEY", "pending", offsetRef.current, "->", JSON.stringify(scrolled));
     if (scrolled) {
+      offsetRef.current = scrolled.offset;
       setView(scrolled);
       return;
     }
@@ -609,21 +622,34 @@ export const App = ({
   // The state holds what the user asked for; the effective view is that ask
   // squeezed into a transcript that may have grown or shrunk since.
   const effectiveView = clampView(view, measured.total, viewportLines);
+  // The state caught up with the last event, so the ref has nothing to add.
+// eslint-disable-next-line no-console
+if (offsetRef.current === effectiveView.offset) offsetRef.current = null;
   // Resolved once so the window, the padding and the panel agree on how many
   // rows are painted. Ink clips a box that grows past its height, and it clips
   // the bottom, which is exactly where the newest lines live.
   const visible = visibleWindow({ heights: measured.heights, viewportLines, view: effectiveView });
+// eslint-disable-next-line no-console
+if (process.env.MEASURE_LOG) console.log("RENDER", JSON.stringify({ effectiveView, pending: offsetRef.current, total: measured.total, viewportLines, rows: visible.rows }));
 
-  // What the mouse tap calls. Re-clamps against the current content, so a wheel
-  // event that lands between renders can never use a stale size.
-  scrollRef.current = (lines) => {
-    setView((current) => {
-      const effective = clampView(current, measured.total, viewportLines);
-      return clampView(scrollBy(effective, lines), measured.total, viewportLines);
-    });
-  };
+  // What the mouse tap calls. The notches of one chunk are folded here, and not
+// inside a `setView` updater: the updater is created by the render that ran
+// when the chunk was read, and React keeps it queued to replay over later
+// state. Replaying it would write the offset computed from `current` at that
+// point, walking a newer one back. The offset is therefore resolved here, once,
+// and the state is set to it. One `offsetRef` covers every event of the commit,
+// so the notches of a chunk chain instead of each starting from the bottom.
+scrollRef.current = (deltas) => {
 
-  // Where the strip sits in the ink viewport, derived from the same chain that
+const folded = deltas.reduce(
+(ask, delta) => clampView(scrollBy(ask, delta), measured.total, viewportLines),
+clampView({ offset: offsetRef.current ?? effectiveView.offset, follow: false }, measured.total, viewportLines),
+);
+offsetRef.current = folded.offset;
+setView(folded);
+};
+
+// Where the strip sits in the ink viewport, derived from the same chain that
   // computes its height: the transcript chrome, the rows it reserves and the
   // strip itself. The reserved height (`viewportLines`) is used and not
   // `padTop + painted`, because only the reserved one cannot diverge from what
@@ -680,7 +706,8 @@ export const App = ({
         const text =
           typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
         const deltas = wheelScrollLines(text);
-        if (deltas.length) scrollRef.current(deltas.reduce((sum, delta) => sum + delta, 0));
+ // eslint-disable-next-line no-console
+        if (deltas.length) scrollRef.current(deltas);
         const geometry = geometryRef.current;
 
         for (const report of parseMouseReports(text)) {
@@ -724,7 +751,7 @@ export const App = ({
     // terminal that ignores `?1003` keeps its wheel and simply never hovers.
     out?.write(MOUSE_ENABLE + MOUSE_HOVER_ENABLE);
 
-    return () => {
+ return () => {
       (stream as unknown as { read: unknown }).read = originalRead;
       // Undone in the reverse order of the setup, and the highlight goes with it so
       // no row is left lit on a screen nobody is tracking any more.
@@ -754,17 +781,15 @@ export const App = ({
             {Array.from({ length: visible.padTop }, (_, blank) => (
               <Text key={`pad-${blank}`}> </Text>
             ))}
-            {visible.rows.map(({ absolute, cutTop }) => (
+{visible.rows.map(({ absolute, cutTop, cutBottom }) => (
               <Line
                 // Keyed by the position in the transcript, never by the position in
                 // the window: a shifting key makes React reuse the wrong entry while
                 // scrolling, which is half of the "it jumps" bug.
                 key={absolute}
                 line={state.lines[absolute]!}
-                // A negative gap lifts the first row of the window by `cutTop` lines,
-                // so the pane clips its top instead of painting the entry from its
-                // first line and pushing the newest one out of the viewport.
-                gap={gapBefore(absolute) - cutTop}
+ cutTop={cutTop}
+ cutBottom={cutBottom}
                 theme={theme}
                 running={running}
                 // `expanded` holds absolute transcript indexes (see toggleEntry in
@@ -1036,114 +1061,109 @@ the text handed to `onSubmit` cannot carry it. */}
 // tell speakers apart, so each role also gets a glyph. `gap` is the blank line
 // above the entry, already resolved from the absolute index.
 const Line = ({
-  line,
-  gap,
-  theme,
-  running,
-  expanded,
-  width,
+line,
+cutBottom,
+cutTop,
+theme,
+running,
+expanded,
+width,
 }: {
-  line: TuiLine;
-  gap: number;
-  theme: Theme;
-  running: boolean;
-  expanded: boolean;
-  width: number;
+line: TuiLine;
+// Visual lines of this entry hidden above and below the window. The window is
+// a slice of the transcript, so an entry paints exactly the rows between
+// `cutTop` and `length - cutBottom`. Margins cannot express it: ink only clips
+// what overflows the box, so a row lifted by a negative margin never comes
+// back, and a row left below the bottom is painted anyway.
+cutBottom: number;
+cutTop: number;
+theme: Theme;
+running: boolean;
+expanded: boolean;
+width: number;
 }) => {
-  // A spawn entry is informational, so it borrows the notice style.
-  const role: Role = line.role === "spawn" ? "notice" : line.role;
-  const style = theme[role];
-  const glyph = line.role === "spawn" ? "◈ " : GLYPH[role];
+// A spawn entry is informational, so it borrows the notice style.
+const role: Role = line.role === "spawn" ? "notice" : line.role;
+const style = theme[role];
+const glyph = line.role === "spawn" ? "◈ " : GLYPH[role];
 
-  if (line.role === "reasoning") {
-    const text = entryText(line);
-    const view = collapse({
-      role: "reasoning",
-      text,
-      width: Infinity,
-      running,
-      expanded,
-    });
+let rows: RowLine[] = [];
 
-    if (!view.shown) {
-      return (
-        <Box flexDirection="column" marginTop={gap}>
-          <Text {...style}>
-            {glyph}
-            {view.summary} · ctrl+r
-          </Text>
-        </Box>
-      );
-    }
+if (line.role === "reasoning") {
+// The same collapse window the measurement opens, so both agree row for row.
+const view = collapse({
+role: "reasoning",
+text: entryText(line),
+width: Infinity,
+running,
+expanded,
+});
 
-    return (
-      <Box flexDirection="column" marginTop={gap}>
-        <Text {...style}>
-          {glyph}
-          {view.hidden ? `${view.summary} · ctrl+r` : view.summary}
-        </Text>
-        <Box paddingLeft={2}>
-          <Text {...style}>{view.shown}</Text>
-        </Box>
-      </Box>
-    );
-  }
+rows = view.shown
+? shownRows(view.hidden ? `${view.summary} · ctrl+r` : view.summary, view.shown)
+: headerRows(`${view.summary} · ctrl+r`);
+} else if (line.role === "answer") {
+// Block by block, through `blockRows`: it returns the very rows `Block` paints,
+// which is what lets an answer be cut in the middle without changing what it
+// says.
+rows = displayRows(
+[
+...line.doc.blocks.flatMap((block) => blockRows(block, role, width).rows),
+...(line.doc.open ? wrapText(line.doc.open, width) : []),
+],
+glyph,
+);
+} else if (line.role === "tool") {
+const view = collapse({
+role: "tool",
+text: (line as Extract<TuiLine, { text: string }>).text,
+width: Infinity,
+running,
+expanded,
+});
 
-  if (line.role === "answer") {
-    return (
-      <Box flexDirection="column" marginTop={gap}>
-        {line.doc.blocks.map((block, index) => (
-          <Block key={index} block={block} role={line.role} style={style} width={width} />
-        ))}
-        {line.doc.open ? <Text {...style}>{line.doc.open}</Text> : null}
-      </Box>
-    );
-  }
+rows = view.shown
+? shownRows(view.hidden ? `${view.summary} · ctrl+t` : view.summary, view.shown)
+: headerRows(`${view.summary} · ctrl+t`);
+} else {
+rows = displayRows((line as Extract<TuiLine, { text: string }>).text.split("\n"), glyph);
+}
 
-  const textLine = line as Extract<TuiLine, { text: string }>;
+// Paint order is 1:1 with `rows`, so the cut is the slice of the window.
+const from = Math.max(0, cutTop);
+const to = Math.max(from, rows.length - Math.max(0, cutBottom));
 
-  if (line.role === "tool") {
-    const view = collapse({
-      role: "tool",
-      text: textLine.text,
-      width: Infinity,
-      running,
-      expanded,
-    });
-
-    if (!view.shown) {
-      return (
-        <Box flexDirection="column" marginTop={gap}>
-          <Text {...style}>
-            {glyph}
-            {view.summary} · ctrl+t
-          </Text>
-        </Box>
-      );
-    }
-
-    return (
-      <Box flexDirection="column" marginTop={gap}>
-        <Text {...style}>
-          {glyph}
-          {view.hidden ? `${view.summary} · ctrl+t` : view.summary}
-        </Text>
-        <Box paddingLeft={2}>
-          <Text {...style}>{view.shown}</Text>
-        </Box>
-      </Box>
-    );
-  }
-
-  return (
-    <Box flexDirection="column" marginTop={gap}>
-      <Text {...style}>
-        {glyph}
-        {textLine.text}
-      </Text>
-    </Box>
-  );
+return (
+<Box flexDirection="column">
+{rows.slice(from, to).map((row, index) => (
+<Text key={`${from + index}`} {...style} dimColor={row.dim}>
+{row.text}
+</Text>
+))}
+</Box>
+);
 };
+
+// One painted row of an entry.
+interface RowLine {
+text: string;
+// The body of a collapsible entry is dimmed so its summary stands out.
+dim: boolean;
+}
+
+// Rows of an entry painted in full. The glyph rides on the first row, where
+// the role is named, and every later row keeps its columns.
+const displayRows = (lines: string[], glyph: string): RowLine[] =>
+lines.map((line, index) => ({ text: index === 0 ? `${glyph}${line}` : line, dim: false }));
+
+// Header of a collapsed entry: the summary and the key that opens it.
+const headerRows = (head: string): RowLine[] => [{ text: head, dim: false }];
+
+// Header of an entry painted open, then its body indented under it.
+const shownRows = (head: string, shown: string): RowLine[] => [
+{ text: head, dim: false },
+...shown.split("\n").map((row) => ({ text: `  ${row}`, dim: true })),
+];
 
 // Flattens a block to plain text for the collapse window.
 const plainBlock = (block: Block): string => {
