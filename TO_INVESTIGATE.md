@@ -16,3 +16,16 @@ deseos: cada fila dice qué la convertiría en trabajo real.
 | **¿Los `.map` viajan en los tarballs?** | Afecta al tamaño del paquete del gateway igual que al de los dos actuales; queda abierto en `docs/INSTALL.md` (`Preguntas abiertas`, punto 2) y hoy el plan los deja dentro. | Se decide el `files`/layout de publicación del gateway, o se revisa el de core y cli. | Tomar la misma decisión que en `docs/INSTALL.md` y aplicarla a los tres paquetes. |
 | **¿Primera versión `1.0.0` o salto de versión?** | `core/package.json` y `cli/package.json` ya dicen `1.0.0` y no hay nada publicado; si el primer release va como `1.0.0`, cualquier cambio posterior obliga a `1.0.1`. | Antes de `pnpm publish` y de `gh release create` (el tag debe coincidir con la versión). | Decidir la versión de arranque antes de publicar; el tag y el `package.json` tienen que decir lo mismo. |
 | **¿Con qué provider se implementa la memoria?** | El modelo de memoria (qué se guarda y con qué alcance) y el seam ya están decididos en `docs/MEMORY.md` §2 y §4–§7, y el código los tiene (`core/src/configuration/index.ts`, `config.memory.provider ??= "local"`). Lo abierto es qué provider concreto se implementa: `local` ya existe, Engram (mapeo en `core/src/memory/engram.ts`) y HTTP (`HttpMemoryProvider`) existen; lo diferido es solo el provider MCP (F-M5), que depende de «Conectar servidores MCP» en `core/TODO.md` §4 — Herramientas. | Se quiere reabrir el modelo de memoria, o aparece un provider nuevo que merezca implementarse. | Implementar el provider elegido o descartar explícitamente los que no se van a implementar, dejando en `docs/MEMORY.md` qué queda vivo. |
+
+
+
+- watcher para procesos posiblemente largos y luego retomar la conversacion desde ahi para evitar timeouts
+    constantemente tenemos timeout por code review 
+    sobretodo por la ejecucion de test y compilado de cosas etc
+    seria bueno un servicio en el que podamos delegar ciertas accieones a segundo plano y retormarlas en los agentes necesarios cuando terminen
+    tambien al hacer timeput la session no sigue y nos quedamos sin contexto del hijo. Necesitamos un loggin o historial del child para retomar de donde dejo o mandar a escribir en disco lo que se encontro antes de termianr 
+
+regla de split en codereview multiples agentes para evitaar timeouts 
+monitoreo de consumo para poder observar como medidas que tomamos afectan el consumo de token
+
+
