@@ -72,7 +72,10 @@ export const queuedBatch = (queue: QueuedPrompt[]): SpawnHandle[] =>
 // Decides whether a turn starts on its own. `waitingForPrompt` is false while
 // the loop is inside a turn (the approval dialog included), and also while the
 // prompt it just took is still being answered: that settle is judged when the
-// turn ends, never from the middle of it.
+// turn ends, never from the middle of it. `atTurnEnd` is the signal the end of
+// a turn sends: the loop has no parked resolver then, because it took its
+// prompt before asking, so that judgement cannot be inferred from the waiting
+// state.
 //
 // `userSentPrompt` marks the end of a turn the user asked for: any
 // continuation still owed is dropped, and the batch that turn delivered is not
@@ -84,6 +87,7 @@ export const queuedBatch = (queue: QueuedPrompt[]): SpawnHandle[] =>
 // notice, and a spent budget says nothing when there is no work to continue.
 export const continuationDecision = (state: {
   waitingForPrompt: boolean;
+  atTurnEnd?: boolean;
   hasUserDraft: boolean;
   pending: SpawnHandle[];
   budget: { used: number; max: number | false };
@@ -96,8 +100,9 @@ export const continuationDecision = (state: {
 
   if (state.userSentPrompt) return { ...no, discard: true };
   // Not waiting means mid-turn: queue nothing, but keep what is already queued,
-  // since the loop answers a prompt that arrives behind ask() with it.
-  if (!state.waitingForPrompt) return no;
+  // since the loop answers a prompt that arrives behind ask() with it. The end
+  // of a turn is the exception: it judges what settled while ask() ran.
+  if (!state.waitingForPrompt && !state.atTurnEnd) return no;
 
   const key = batchKey(state.pending);
   // Nothing did arrive: the continuation in flight, if any, is still owed.

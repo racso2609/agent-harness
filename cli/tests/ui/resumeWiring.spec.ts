@@ -79,6 +79,8 @@ const handle = (overrides: Partial<SpawnHandle> = {}): SpawnHandle => ({
   ...overrides,
 });
 
+type Settle = (settled: SpawnHandle) => void;
+
 interface FakeOptions {
   // Sessions the store lists, most recent first; empty means a first run.
   sessions?: SessionSummary[];
@@ -89,6 +91,9 @@ interface FakeOptions {
   // Undelivered children of the parent; drained once a continuation turn runs,
   // which is what delivery does in core.
   pending?: SpawnHandle[];
+  maxAutoContinuations?: number | false;
+  onAsk?: (prompt: string, settle: Settle) => void | Promise<void>;
+  throwOnFirstAsk?: boolean;
 }
 
 // A complete harness, not just the two methods the helpers use: the real loop
@@ -103,6 +108,10 @@ const fakeHarness = (options: FakeOptions = {}) => {
   const listeners: SpawnEventListener[] = [];
   let sessionId = "session-new";
   let pending = options.pending ?? [];
+  const settle: Settle = (settled) => {
+    pending = [...pending.filter((entry) => entry.spawnId !== settled.spawnId), settled];
+    for (const listener of listeners) listener({ type: "settled", handle: settled });
+  };
 
   const harness: IHarness = {
     ...options.harness,
@@ -111,7 +120,9 @@ const fakeHarness = (options: FakeOptions = {}) => {
     },
     ask: async (prompt, askOptions) => {
       calls.ask.push({ prompt, options: askOptions });
-      if (prompt === CONTINUATION) pending = [];
+      pending = [];
+      await options.onAsk?.(prompt, settle);
+      if (options.throwOnFirstAsk && calls.ask.length === 1) throw new Error("provider exploded");
       return { text: "done" };
     },
     status: () => ({
@@ -183,11 +194,6 @@ const fakeHarness = (options: FakeOptions = {}) => {
     shutdown: () => {},
   };
 
-  // Plays one child settling, the way core tells the loop about it.
-  const settle = (settled: SpawnHandle) => {
-    for (const listener of listeners) listener({ type: "settled", handle: settled });
-  };
-
   return { harness, calls, settle };
 };
 
@@ -212,6 +218,9 @@ const boot = async (options: FakeOptions = {}, start: MainLoopOptions = {}) => {
   const config = new Config();
   config.config.providers = {};
   config.config.defaultProvider = undefined;
+  if (options.maxAutoContinuations !== undefined) {
+    config.config.sessions!.maxAutoContinuations = options.maxAutoContinuations;
+  }
 
   // The renderer goes in through the constructor seam: start() itself builds
   // nothing, so a refusal never reaches an ink mount.
@@ -238,7 +247,7 @@ const boot = async (options: FakeOptions = {}, start: MainLoopOptions = {}) => {
   });
   await until(() => parked() || settled);
 
-  return { ui, calls, settle, started };
+  return { ui, calls, settle, started, loop };
 };
 
 // Nothing here exits the process: the loop stays parked and the pending
@@ -341,10 +350,146 @@ describe("the turn the session starts on its own", () => {
     const { ui, calls } = await boot({ pending: [child] });
 
     ui.submit("run the tests");
-    await until(() => calls.ask.length === 1);
+    await until(() => calls.ask.length >= 1);
 
     expect(calls.ask[0]!.prompt).toBe("run the tests");
     expect(calls.ask[0]!.options?.unprompted).toBeUndefined();
+  });
+});
+
+describe("the turn that ends with a child still owed", () => {
+  const child = (spawnId: string) =>
+    handle({ spawnId, status: "done", result: "half of the migration is applied" });
+
+  it("starts a continuation for a child that settled while ask() ran", async () => {
+    const settledChild = child("spawn-mid");
+    let settled = false;
+    const { ui, calls } = await boot({
+      onAsk: (_prompt, settleChild) => {
+        if (!settled) {
+          settled = true;
+          settleChild(settledChild);
+        }
+      },
+    });
+
+    ui.submit("do the work");
+    await until(() => calls.ask.length >= 2);
+
+    expect(calls.ask.map((call) => call.prompt)).toEqual(["do the work", CONTINUATION]);
+  });
+
+  it("lets a prompt the user queued during the turn win", async () => {
+    const settledChild = child("spawn-mid");
+    let settled = false;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { ui, calls } = await boot({
+      onAsk: async (_prompt, settleChild) => {
+        if (!settled) {
+          settled = true;
+          settleChild(settledChild);
+          await gate;
+        }
+      },
+    });
+
+    ui.submit("do the work");
+    await until(() => calls.ask.length === 1);
+    ui.submit("the user asks something else");
+    release();
+    await until(() => calls.ask.length >= 2);
+
+    expect(calls.ask.map((call) => call.prompt)).toEqual([
+      "do the work",
+      "the user asks something else",
+    ]);
+  });
+
+  it("evaluates a settled child when ask() throws", async () => {
+    const settledChild = child("spawn-mid");
+    let settled = false;
+    const { ui, calls } = await boot({
+      throwOnFirstAsk: true,
+      onAsk: (_prompt, settleChild) => {
+        if (!settled) {
+          settled = true;
+          settleChild(settledChild);
+        }
+      },
+    });
+
+    ui.submit("do the work");
+    await until(() => calls.ask.length >= 2);
+
+    expect(calls.ask.map((call) => call.prompt)).toEqual(["do the work", CONTINUATION]);
+  });
+
+  it("releases the turn flag when ask() throws with nothing settled", async () => {
+    const { ui, calls, loop } = await boot({ throwOnFirstAsk: true });
+
+    ui.submit("do the work");
+    await until(() =>
+      ui.events.some(
+        (event) => event.type === "notice" && event.message.startsWith("failed to handle prompt:"),
+      ),
+    );
+
+    expect(calls.ask.map((call) => call.prompt)).toEqual(["do the work"]);
+    expect((loop as unknown as { turnInFlight: boolean }).turnInFlight).toBe(false);
+  });
+});
+
+describe("the automatic continuation budget", () => {
+  const child = (spawnId: string) =>
+    handle({ spawnId, status: "done", result: "half of the migration is applied" });
+
+  it("counts turns it starts and stops at the configured cap", async () => {
+    const batches = [child("spawn-a"), child("spawn-b"), child("spawn-c")];
+    let index = 1;
+    const { ui, calls, settle } = await boot({
+      maxAutoContinuations: 2,
+      onAsk: (_prompt, settleChild) => {
+        const next = batches[index++];
+        if (next) settleChild(next);
+      },
+    });
+
+    settle(batches[0]!);
+    await until(() =>
+      ui.events.some(
+        (event) =>
+          event.type === "notice" &&
+          event.message ===
+            "Stopping automatic continuation: reached maxAutoContinuations (2). Send a prompt to continue.",
+      ),
+    );
+
+    expect(calls.ask.map((call) => call.prompt)).toEqual([CONTINUATION, CONTINUATION]);
+  });
+
+  it("opens a new budget when the user sends a prompt", async () => {
+    const first = child("spawn-a");
+    const second = child("spawn-b");
+    const { ui, calls, settle, loop } = await boot({
+      maxAutoContinuations: 1,
+      onAsk: (prompt, settleChild) => {
+        if (prompt === "manual") settleChild(second);
+      },
+    });
+
+    settle(first);
+    await until(
+      () =>
+        calls.ask.length === 1 &&
+        (loop as unknown as { isWaitingForPrompt(): boolean }).isWaitingForPrompt(),
+    );
+    ui.submit("manual");
+    await until(() => calls.ask.length >= 3);
+
+    expect(calls.ask.map((call) => call.prompt)).toEqual([CONTINUATION, "manual", CONTINUATION]);
   });
 });
 

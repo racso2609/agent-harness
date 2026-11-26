@@ -330,13 +330,12 @@ class MainLoop {
     if (this.pending) {
       const resolve = this.pending;
       this.pending = null;
+      // Hand-off is delivery: the loop wakes up with this turn already in hand.
+      if (entry.continuation) this.autoContinuations += 1;
       resolve(entry);
       return;
     }
     this.queue.push(entry);
-    // Only a queued continuation spends the budget: one handed straight to a
-    // parked loop never reaches the queue and starts its turn elsewhere.
-    if (entry.continuation) this.autoContinuations += 1;
   }
 
   // A prompt the user typed wins over the continuations still waiting: they
@@ -362,8 +361,11 @@ class MainLoop {
   //
   // `userPrompt` marks the end of a turn the user asked for: their prompt
   // supersedes any continuation still owed, and delivering the batch is all the
-  // work it needs.
-  protected maybeContinue(options: { userPrompt?: boolean; fromDraft?: boolean } = {}) {
+  // work it needs. `atTurnEnd` lets that moment judge a settle even though the
+  // prompt was already taken and the loop has no parked resolver.
+  protected maybeContinue(
+    options: { userPrompt?: boolean; fromDraft?: boolean; atTurnEnd?: boolean } = {},
+  ) {
     const pending = this.harness.pendingSpawns();
     const key = batchKey(pending);
     // Another batch is another chance to announce we are waiting; an emptied
@@ -372,6 +374,7 @@ class MainLoop {
 
     const decision = continuationDecision({
       waitingForPrompt: this.isWaitingForPrompt(),
+      atTurnEnd: options.atTurnEnd ?? false,
       hasUserDraft: this.hasUserDraft(),
       pending,
       budget: { used: this.autoContinuations, max: this.maxAutoContinuations() },
@@ -427,7 +430,12 @@ class MainLoop {
     }
 
     const queued = this.queue.shift();
-    if (queued !== undefined) return queued;
+    if (queued !== undefined) {
+      // Taking it out of the queue is the moment an automatic turn starts.
+      // Counting at enqueue would charge continuations a user prompt drops.
+      if (queued.continuation) this.autoContinuations += 1;
+      return queued;
+    }
 
     return new Promise<QueuedPrompt>((resolve) => {
       this.pending = resolve;
@@ -468,7 +476,7 @@ class MainLoop {
       // A turn nobody asked for carries the batch it was queued for: delivering it
       // is the work it owed.
       const owed = turn.continuation ? (turn.batch ?? []) : [];
-      let userPrompt = !turn.continuation;
+      const userPrompt = !turn.continuation;
 
       try {
         const { text, images, outcome } = await this.harness.ask(prompt, {
@@ -489,21 +497,24 @@ class MainLoop {
           this.ui.render({ type: "answer", text });
         }
         // A prompt the user sent while this turn ran was queued, not dropped: it
-        // supersedes the continuation and the work this turn delivered. Reading it
-        // before continuing keeps the same batch from being handed twice.
-        const queued = this.queue.find((entry) => !entry.continuation);
-        if (queued) userPrompt = true;
+        // supersedes the continuation and the work this turn delivered.
+        const queuedUserPrompt = this.queue.some((entry) => !entry.continuation);
         // Delivering the batch a continuation waited for is the continuation itself,
-        // so the same results are not continued a second time.
-        const delivered = batchKey(this.harness.pendingSpawns()) !== batchKey(owed);
+        // so the same results are not continued a second time. A user turn owed no
+        // batch, so a child that settled while it ran is still owed.
+        const deliveredOwed =
+          owed.length > 0 && batchKey(this.harness.pendingSpawns()) !== batchKey(owed);
         for (const image of images ?? []) {
           await this.ui.renderImage(image.url);
         }
-        // The children that settled while this turn ran are judged now, with the
-        // loop free to take a prompt again and the turn no longer holding ask(). The
-        // prompt just taken is not in the queue, so the turn flag covers the window
-        // between taking it and asking.
-        this.maybeContinue({ userPrompt: userPrompt && delivered });
+        // Release the turn before judging what settled inside ask(): the prompt
+        // was taken already, so the loop has no parked resolver to infer from,
+        // and a render that throws cannot leave the flag hanging.
+        this.turnInFlight = false;
+        this.maybeContinue({
+          atTurnEnd: true,
+          userPrompt: queuedUserPrompt || (userPrompt && deliveredOwed),
+        });
         // A turn nobody asked for that queues another one goes on alone: its close
         // says so instead of looking like a stopped process. The last turn of the
         // chain (a completed one queues nothing) closes like any other turn.
@@ -513,12 +524,13 @@ class MainLoop {
           outcome,
           continuation: turn.continuation && this.queue.some((entry) => entry.continuation),
         });
-        // Only after the turn closed: anything settled before this point belongs to
-        // the turn that just ended.
-        this.turnInFlight = false;
         this.printStatus();
       } catch (err) {
         this.turnInFlight = false;
+        this.maybeContinue({
+          atTurnEnd: true,
+          userPrompt: this.queue.some((entry) => !entry.continuation),
+        });
         this.ui.render({
           type: "notice",
           message: `failed to handle prompt: ${String(err)}`,

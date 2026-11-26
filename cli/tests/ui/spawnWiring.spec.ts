@@ -140,7 +140,8 @@ describe("continuation wiring", () => {
     // user's, since their prompt supersedes the continuation.
     const turn = between('this.ui.render({ type: "turnStart"', "} catch (err) {");
 
-    expect(turn).toContain("this.maybeContinue({ userPrompt: userPrompt && delivered })");
+    expect(turn).toContain("atTurnEnd: true");
+    expect(turn).toContain("userPrompt: queuedUserPrompt || (userPrompt && deliveredOwed)");
   });
 
   it("asks the core what is still undelivered instead of trusting the event", () => {
@@ -191,18 +192,6 @@ describe("continuation wiring", () => {
     expect(body).toContain("dropContinuations(this.queue, this.queue.length)");
     expect(body).toContain("CONTINUATION_DROPPED_NOTICE");
     expect(mainLoop).toContain("onSubmit: (prompt) => this.enqueueFromUser(prompt)");
-  });
-
-  it("spends the automatic continuation budget only when one is queued", () => {
-    // The counter is the cap's memory: a turn starts on its own only when one is
-    // queued, so this is the one place allowed to increment it. Counting anywhere
-    // else would spend the budget on turns the user never saw.
-    const body = between("protected enqueue(", "protected enqueueFromUser(");
-
-    expect(body).toContain("if (entry.continuation) this.autoContinuations += 1;");
-    // A user prompt arriving with no parked loop lands on the same queue: it must
-    // not be mistaken for a continuation.
-    expect(body).toContain('kind: "user" | "continuation" = "user"');
   });
 
   it("opens a new budget whenever the user sends a prompt", () => {

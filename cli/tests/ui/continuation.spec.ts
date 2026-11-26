@@ -71,6 +71,18 @@ describe("continuation", () => {
     ).toEqual({ continue: false, notice: null, discard: false });
   });
 
+  it("judges the settle when the turn ends", () => {
+    expect(
+      continuationDecision({
+        waitingForPrompt: false,
+        atTurnEnd: true,
+        hasUserDraft: false,
+        pending: [handle()],
+        budget: { used: 0, max: 5 },
+      }),
+    ).toEqual({ continue: true, notice: null, discard: false });
+  });
+
   it("waits and says so when the user is typing", () => {
     expect(waiting([handle()], true)).toEqual({
       continue: false,
@@ -145,6 +157,19 @@ describe("prompts the user sends", () => {
     // A send empties the box, so the draft the box reports right then must not
     // turn the discarded continuation into a promise to continue later.
     expect(sent([handle()], true)).toEqual({ continue: false, notice: null, discard: true });
+  });
+
+  it("wins over a continuation owed by the turn that just ended", () => {
+    expect(
+      continuationDecision({
+        waitingForPrompt: false,
+        atTurnEnd: true,
+        hasUserDraft: false,
+        pending: [handle()],
+        budget: { used: 0, max: 5 },
+        userSentPrompt: true,
+      }),
+    ).toEqual({ continue: false, notice: null, discard: true });
   });
 
   it("does not read a draft change as a prompt the user sent", () => {
