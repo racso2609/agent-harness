@@ -1,6 +1,6 @@
 # ISSUE-05 — Auto-continuación al final del turno muerta
 
-Prioridad: P1 · Área: cli · Estado: abierto
+Prioridad: P1 · Área: cli · Estado: cerrado · hecho: `09ddff6`
 
 ## Síntoma
 

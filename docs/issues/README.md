@@ -8,8 +8,10 @@ es un issue con evidencia en código, plan y criterio de cierre observable. No s
 del TODO todavía: cuando se decida ejecutarlas, el cuerpo se mueve al TODO del paquete
 que corresponda y el cierre al journal.
 
-Estado: `abierto` para todas. Prioridad P1 = duele hoy; P2 = valioso sin urgencia;
-P3 = pulido. Área `core` = SDK, `cli` = cliente de terminal, `both` = contrato compartido.
+Estado: `abierto` salvo 05 y 06, cerrados con `09ddff6` (cuerpo en
+[`docs/journal/cli/p6-auto-continuation.md`](../journal/cli/p6-auto-continuation.md)).
+Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` = SDK,
+`cli` = cliente de terminal, `both` = contrato compartido.
 
 | ID  | Issue                                                                                        | Área | Prioridad | Raíz                          |
 | --- | -------------------------------------------------------------------------------------------- | ---- | --------- | ----------------------------- |

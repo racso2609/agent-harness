@@ -1,6 +1,6 @@
 # ISSUE-06 — Tope de auto-continuación nunca se cuenta
 
-Prioridad: P1 · Área: cli · Estado: abierto
+Prioridad: P1 · Área: cli · Estado: cerrado · hecho: `09ddff6`
 
 ## Síntoma
 
