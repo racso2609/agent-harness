@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IHarness } from "@racso2609/core";
-import { MainLoop, SHUTDOWN_TIMEOUT_MS, type MainLoopOptions } from "../src/MainLoop";
+import {
+  MainLoop,
+  SHUTDOWN_TIMEOUT_MS,
+  showConversation,
+  type MainLoopOptions,
+} from "../src/MainLoop";
 
 // The loop's shutdown is the last thing that runs, and a close that never
 // resolves used to keep the process alive for good: ink stayed mounted, and a
@@ -193,5 +198,27 @@ describe("MainLoop Ctrl-C", () => {
 
     expect(closed).toHaveBeenCalledTimes(1);
     expect(exits).toEqual([130]);
+  });
+});
+
+describe("showConversation", () => {
+  it("repaints the persisted close of a resumed turn", () => {
+    const { events, ui } = makeUi();
+    const outcome = {
+      status: "incomplete",
+      pending: ["finish the turn within tools.maxIterations"],
+      next: "Reply with a smaller scope, or raise tools.maxIterations.",
+    };
+    const harness = {
+      conversation: () => [{ role: "user", content: "previous prompt" }],
+      lastTurnOutcome: () => outcome,
+    } as unknown as IHarness;
+
+    showConversation(harness, ui);
+
+    expect(events).toEqual([
+      { type: "conversation", entries: [{ role: "user", content: "previous prompt" }] },
+      { type: "turnEnd", outcome },
+    ]);
   });
 });

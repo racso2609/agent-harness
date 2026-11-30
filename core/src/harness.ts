@@ -58,6 +58,10 @@ class Harness implements IHarness {
     return this.session.conversation();
   }
 
+  lastTurnOutcome() {
+    return this.session.lastTurnOutcome();
+  }
+
   listProviders() {
     return this.session.listProviders();
   }

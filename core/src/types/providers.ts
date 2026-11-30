@@ -122,6 +122,9 @@ export type ChatResult = {
   turn: AssistantTurn;
   usage?: TokenUsage;
   costUsd?: number;
+  // SSE lines that could not be parsed. Absent when the stream was clean, so
+  // existing provider mocks and callers keep their original shape.
+  malformedChunks?: number;
 };
 
 export type SystemMessage = { role: "system"; content: string };

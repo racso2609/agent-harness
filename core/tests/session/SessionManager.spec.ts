@@ -296,7 +296,8 @@ describe("SessionManager agent definition", () => {
 
     await session.ask("spin");
 
-    expect(provider.chat).toHaveBeenCalledTimes(2);
+    // Agent cap stops the tool loop, then one tool-free call closes the turn.
+    expect(provider.chat).toHaveBeenCalledTimes(3);
   });
 
   it("reports the active agent in status", () => {
@@ -755,6 +756,11 @@ describe("SessionManager agent loop", () => {
         toolCallId: "call_2",
         content: "[tool error] Tool arguments are not valid JSON",
       },
+      {
+        role: "user",
+        content: expect.stringContaining("The following tools failed; retry them"),
+        unprompted: true,
+      },
       { role: "assistant", content: "done" },
     ]);
   });
@@ -780,9 +786,161 @@ describe("SessionManager agent loop", () => {
 
     const response = await session.ask("spin");
 
-    expect(provider.chat).toHaveBeenCalledTimes(2);
+    // Two tool iterations, then the single closing call with tools disabled.
+    expect(provider.chat).toHaveBeenCalledTimes(3);
     expect(execute).toHaveBeenCalledTimes(2);
-    expect(response.text).toBe("Stopped: maximum tool iterations reached");
+    expect(response.text).toContain("Stopped: maximum tool iterations reached");
+    expect(response.text).toContain("finish the turn within tools.maxIterations");
+    expect(store.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lastOutcome: expect.objectContaining({ status: "incomplete" }),
+      }),
+    );
+  });
+
+  it("uses the tool-free closing call as the answer at the iteration cap", async () => {
+    const session = makeSession({ tools: { maxIterations: 1 } });
+    const execute = vi.fn(async () => ({ output: "file written" }));
+
+    session.tools.register({
+      name: "writeFile",
+      description: "Writes a file",
+      parameters: { type: "object" },
+      execute,
+    });
+
+    provider.chat = vi
+      .fn()
+      .mockResolvedValueOnce({
+        turn: {
+          text: "now writing the file",
+          toolCalls: [{ id: "call_1", name: "writeFile", args: {} }],
+          finishReason: "toolCalls",
+        },
+      })
+      .mockResolvedValueOnce(stopTurn("done"));
+
+    const response = await session.ask("write it");
+
+    expect(provider.chat).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(response.text).toBe("done");
+    expect(response.outcome?.status).toBe("incomplete");
+  });
+
+  it("falls back to synthetic text when the closing call is empty", async () => {
+    const session = makeSession({ tools: { maxIterations: 1 } });
+    const execute = vi.fn(async () => ({ output: "file written" }));
+
+    session.tools.register({
+      name: "writeFile",
+      description: "Writes a file",
+      parameters: { type: "object" },
+      execute,
+    });
+
+    provider.chat = vi
+      .fn()
+      .mockResolvedValueOnce({
+        turn: {
+          text: "now writing the file",
+          toolCalls: [{ id: "call_1", name: "writeFile", args: {} }],
+          finishReason: "toolCalls",
+        },
+      })
+      .mockResolvedValueOnce(stopTurn(""));
+
+    const response = await session.ask("write it");
+
+    expect(response.text).toMatch(/^Stopped:/);
+    expect(response.text).toContain("1 tool result was applied");
+    expect(response.outcome?.status).toBe("incomplete");
+  });
+
+  it("does not execute a tool call whose arguments were truncated", async () => {
+    const session = makeSession();
+    const execute = vi.fn(async () => ({ output: "should not run" }));
+
+    session.tools.register({
+      name: "echo",
+      description: "Echo a value",
+      parameters: { type: "object" },
+      execute,
+    });
+
+    provider.chat = vi
+      .fn()
+      .mockResolvedValueOnce({
+        turn: {
+          text: "",
+          toolCalls: [
+            {
+              id: "call_1",
+              name: "echo",
+              args: {},
+              rawArgs: '{"value":"unfinished',
+            },
+          ],
+          finishReason: "toolCalls",
+        },
+      })
+      .mockResolvedValueOnce(stopTurn("done"));
+
+    await session.ask("run");
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(session.history).toContainEqual({
+      role: "tool",
+      toolCallId: "call_1",
+      content: "[tool error] Tool arguments are not valid JSON or truncated",
+    });
+  });
+
+  it("continues a truncated turn once with tools disabled", async () => {
+    const session = makeSession();
+    const execute = vi.fn(async () => ({ output: "should not run" }));
+
+    session.tools.register({
+      name: "echo",
+      description: "Echo a value",
+      parameters: { type: "object" },
+      execute,
+    });
+
+    provider.chat = vi
+      .fn()
+      .mockResolvedValueOnce({
+        turn: {
+          text: "partial answer",
+          toolCalls: [
+            {
+              id: "call_1",
+              name: "echo",
+              args: {},
+              rawArgs: '{"value":"ha',
+            },
+          ],
+          finishReason: "length",
+        },
+      })
+      .mockResolvedValueOnce(stopTurn("finished with a smaller scope"));
+
+    const response = await session.ask("go");
+
+    const chat = vi.mocked(provider.chat);
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[1][1]?.tools).toEqual([]);
+    expect(execute).not.toHaveBeenCalled();
+    expect(response.text).toBe("finished with a smaller scope");
+    expect(response.outcome?.pending).toContain("finish the answer within the output budget");
+    expect(session.history).toContainEqual({
+      role: "user",
+      content: expect.stringContaining("stopped before it could finish"),
+      unprompted: true,
+    });
+    expect(
+      session.history.filter((message) => message.role === "assistant").map((m) => m.content),
+    ).toEqual(["finished with a smaller scope"]);
   });
 });
 
@@ -814,13 +972,17 @@ describe("SessionManager turn outcome", () => {
     expect(response.outcome).toEqual({ status: "completed", pending: [] });
   });
 
-  it("reports the failing tools when a tool errors", async () => {
+  it("retries a failed tool once and closes cleanly when the model recovers", async () => {
     const session = makeSession();
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce({ output: "boom", isError: true })
+      .mockResolvedValueOnce({ output: "fixed" });
     session.tools.register({
       name: "broken",
-      description: "Always fails",
+      description: "Fails once",
       parameters: { type: "object" },
-      execute: async () => ({ output: "boom", isError: true }),
+      execute,
     });
 
     provider.chat = vi
@@ -832,17 +994,57 @@ describe("SessionManager turn outcome", () => {
           finishReason: "toolCalls",
         },
       })
-      .mockResolvedValueOnce(
-        stopTurn("recovered", { promptTokens: 1, completionTokens: 1, totalTokens: 2 }),
-      );
+      .mockResolvedValueOnce({
+        turn: {
+          text: "",
+          toolCalls: [{ id: "call_2", name: "broken", args: {} }],
+          finishReason: "toolCalls",
+        },
+      })
+      .mockResolvedValueOnce(stopTurn("recovered"));
 
     const response = await session.ask("go");
 
-    expect(response.outcome).toEqual({
-      status: "toolError",
-      pending: ["broken"],
-      next: "Review the failing tool output and retry.",
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(session.history).toContainEqual({
+      role: "user",
+      content: expect.stringContaining("The following tools failed; retry them"),
+      unprompted: true,
     });
+    expect(response.text).toBe("recovered");
+    expect(response.outcome).toEqual({ status: "completed", pending: [] });
+  });
+
+  it("reports a tool error instead of optimistic text when the retry also fails", async () => {
+    const session = makeSession();
+    const execute = vi.fn(async () => ({ output: "boom", isError: true }));
+    session.tools.register({
+      name: "broken",
+      description: "Always fails",
+      parameters: { type: "object" },
+      execute,
+    });
+
+    const toolTurn = {
+      turn: {
+        text: "",
+        toolCalls: [{ id: "call_1", name: "broken", args: {} }],
+        finishReason: "toolCalls" as const,
+      },
+    };
+    provider.chat = vi
+      .fn()
+      .mockResolvedValueOnce(toolTurn)
+      .mockResolvedValueOnce(toolTurn)
+      .mockResolvedValueOnce(stopTurn("everything is done"));
+
+    const response = await session.ask("go");
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(response.text).not.toContain("everything is done");
+    expect(response.text).toContain("broken");
+    expect(response.outcome?.status).toBe("toolError");
+    expect(response.outcome?.pending).toEqual(["broken"]);
   });
 
   it("retries an empty answer instead of closing the turn with it", async () => {

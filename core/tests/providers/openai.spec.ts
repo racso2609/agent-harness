@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenAiProvider } from "../../src/providers/openai";
 import type { Model } from "../../src/types/providers";
+import { logger } from "../../src/utils/logger";
 
 const url = "https://api.example.com/v1";
 const apiKey = "test-api-key";
@@ -201,11 +202,49 @@ describe("OpenAiProvider", () => {
         turn: {
           text: "first implementation",
           toolCalls: [],
-          finishReason: "other",
+          finishReason: "stop",
         },
         usage: { promptTokens: 10, completionTokens: 3, totalTokens: 13 },
         costUsd: 0,
       });
+    });
+
+    it("preserves a length finish reason instead of reporting a clean stop", async () => {
+      await loadModels(provider, fetchMock);
+      mockStreamOnce(fetchMock, [
+        `data: {"choices":[{"delta":{"content":"half answer"},"finish_reason":"length"}]}\n\n`,
+        "data: [DONE]\n\n",
+      ]);
+
+      const result = await provider.chat([{ role: "user", content: "hello" }]);
+
+      expect(result.turn.text).toBe("half answer");
+      expect(result.turn.finishReason).toBe("length");
+    });
+
+    it("preserves a content filter finish reason", async () => {
+      await loadModels(provider, fetchMock);
+      mockStreamOnce(fetchMock, [
+        `data: {"choices":[{"delta":{"content":"filtered"},"finish_reason":"content_filter"}]}\n\n`,
+        "data: [DONE]\n\n",
+      ]);
+
+      const result = await provider.chat([{ role: "user", content: "hello" }]);
+
+      expect(result.turn.finishReason).toBe("contentFilter");
+    });
+
+    it("warns and reports failure when every stream chunk is unparseable", async () => {
+      await loadModels(provider, fetchMock);
+      mockStreamOnce(fetchMock, ["data: {not json}\n\n", "data: [DONE]\n\n"]);
+      const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+
+      const result = await provider.chat([{ role: "user", content: "hello" }]);
+
+      expect(result.turn.text).toBe("");
+      expect(result.turn.finishReason).toBe("other");
+      expect(result.malformedChunks).toBe(1);
+      expect(warn).toHaveBeenCalledWith(expect.any(Object), "Unparseable stream chunk");
     });
 
     it("requests token usage from the streaming endpoint", async () => {

@@ -6,7 +6,7 @@ import type { McpServerSummary, McpToolSummary } from "@/mcp";
 import type { SpawnEvent, SpawnEventListener, SpawnHandle, SpawnStatus } from "@/session/spawn";
 import type { SessionStore } from "@/session/SessionStore";
 import type { ApprovalDecision, ApprovalRequest } from "@/tools";
-import type { ChatEventListener, AgentResponse, Model } from "@/types/providers";
+import type { ChatEventListener, AgentResponse, Model, TurnOutcome } from "@/types/providers";
 import type { ConversationEntry, SessionStatus, SessionSummary } from "@/types/session";
 
 // Structured logger handed to the harness. Compatible with pino call shapes:
@@ -83,6 +83,9 @@ export interface IHarness {
   // The conversation as the UI reads it back, oldest first. Only user and
   // assistant messages: system, tool output and empty turns are filtered out.
   conversation(): ConversationEntry[];
+  // Closing summary of the last turn, restored with the session. Optional so
+  // older harness stand-ins keep satisfying the interface.
+  lastTurnOutcome?(): TurnOutcome | undefined;
 
   // --- providers / models ---
   listProviders(): string[];

@@ -26,6 +26,10 @@ import type {
 import { logger } from "@/utils/logger";
 
 const mapFinishReason = (reason?: string | null): FinishReason => {
+  // Gateways often omit finish_reason on a clean streamed answer. Absence is
+  // not "other": only a reason we do not recognize deserves that label.
+  if (!reason) return "stop";
+
   switch (reason) {
     case "stop":
       return "stop";
@@ -123,7 +127,7 @@ export class OpenAiProvider extends BasicProvider implements Provider {
   protected async _handleStream(
     response: Response,
     onEvent?: ChatEventListener,
-  ): Promise<{ turn: AssistantTurn; usage?: TokenUsage }> {
+  ): Promise<ChatResult> {
     // A fetch that was aborted (or mocked) can resolve without a body: fail
     // loudly instead of crashing on a non-null assertion.
     if (!response.body) throw new Error("Streaming response has no body");
@@ -135,7 +139,63 @@ export class OpenAiProvider extends BasicProvider implements Provider {
     let fullReasoning = "";
     let usage: TokenUsage | undefined;
     let finishReason: string | null = null;
+    let parsedChunks = 0;
+    let malformedChunks = 0;
     const partialCalls = new Map<number, PartialToolCall>();
+
+    const processLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith(":") || trimmed === "data: [DONE]") return;
+      if (!trimmed.startsWith("data: ")) return;
+
+      try {
+        const json = JSON.parse(trimmed.replace("data: ", "")) as OpenAIStreamChunk;
+        parsedChunks++;
+        const choice = json.choices?.[0];
+        const content = choice?.delta?.content;
+
+        if (content) {
+          fullAssistantResponse += content;
+          if (this._onChunk) this._onChunk?.(content, false); // Notificas al exterior en tiempo real
+          onEvent?.({ type: "text", delta: content });
+        }
+
+        // Reasoning is streamed by DeepSeek-style gateways and stays out of the
+        // answer text; it is emitted live and kept on the turn for the UI.
+        const reasoningDelta = choice?.delta?.reasoning_content ?? choice?.delta?.reasoning;
+        if (reasoningDelta) {
+          fullReasoning += reasoningDelta;
+          onEvent?.({ type: "reasoning", delta: reasoningDelta });
+        }
+
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
+
+        for (const delta of choice?.delta?.tool_calls ?? []) {
+          const index = delta.index ?? 0;
+          const current = partialCalls.get(index) ?? {
+            id: "",
+            name: "",
+            rawArgs: "",
+          };
+
+          if (delta.id) current.id = delta.id;
+          if (delta.function?.name) current.name += delta.function.name;
+          if (delta.function?.arguments) current.rawArgs += delta.function.arguments;
+
+          partialCalls.set(index, current);
+        }
+
+        if (json.usage) usage = this.mapUsage(json.usage);
+      } catch (err) {
+        // A chunk that does not parse is either a partial line split across
+        // reads (harmless, the next read completes it) or a gateway error
+        // payload. Counting and warning makes the second case visible even
+        // when every chunk fails and the answer comes back empty.
+        malformedChunks++;
+        const raw = trimmed.slice(0, 200);
+        logger.warn({ err, raw }, "Unparseable stream chunk");
+      }
+    };
 
     while (true) {
       const { value, done } = await reader.read();
@@ -145,60 +205,12 @@ export class OpenAiProvider extends BasicProvider implements Provider {
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
 
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith(":") || trimmed === "data: [DONE]") continue;
-
-        if (trimmed.startsWith("data: ")) {
-          try {
-            const json = JSON.parse(trimmed.replace("data: ", "")) as OpenAIStreamChunk;
-            const choice = json.choices?.[0];
-            const content = choice?.delta?.content;
-
-            if (content) {
-              fullAssistantResponse += content;
-              if (this._onChunk) this._onChunk?.(content, done); // Notificas al exterior en tiempo real
-              onEvent?.({ type: "text", delta: content });
-            }
-
-            // Reasoning is streamed by DeepSeek-style gateways and stays out of the
-            // answer text; it is emitted live and kept on the turn for the UI.
-            const reasoningDelta = choice?.delta?.reasoning_content ?? choice?.delta?.reasoning;
-            if (reasoningDelta) {
-              fullReasoning += reasoningDelta;
-              onEvent?.({ type: "reasoning", delta: reasoningDelta });
-            }
-
-            if (choice?.finish_reason) finishReason = choice.finish_reason;
-
-            for (const delta of choice?.delta?.tool_calls ?? []) {
-              const index = delta.index ?? 0;
-              const current = partialCalls.get(index) ?? {
-                id: "",
-                name: "",
-                rawArgs: "",
-              };
-
-              if (delta.id) current.id = delta.id;
-              if (delta.function?.name) current.name += delta.function.name;
-              if (delta.function?.arguments) current.rawArgs += delta.function.arguments;
-
-              partialCalls.set(index, current);
-            }
-
-            if (json.usage) usage = this.mapUsage(json.usage);
-          } catch (err) {
-            // A chunk that does not parse is either a partial line split across
-            // reads (harmless, the next read completes it) or a gateway error
-            // payload. Silence here used to hide the second case and left the
-            // turn ending empty with nothing in the log: keep a debug trace
-            // with the raw line so the cause is reachable.
-            const raw = trimmed.slice(0, 200);
-            logger.debug({ err, raw }, "Unparseable stream chunk");
-          }
-        }
-      }
+      for (const line of lines) processLine(line);
     }
+
+    // A final SSE line without a trailing newline used to vanish with the
+    // buffer. Give it the same treatment as every other line.
+    if (buffer.trim()) processLine(buffer);
 
     const toolCalls: ToolCall[] = [...partialCalls.entries()]
       .sort(([left], [right]) => left - right)
@@ -216,9 +228,13 @@ export class OpenAiProvider extends BasicProvider implements Provider {
         return call;
       });
 
-    const effectiveFinishReason: FinishReason = toolCalls.length
-      ? "toolCalls"
-      : mapFinishReason(finishReason);
+    // Tool deltas only mean "toolCalls" for a clean close. When the gateway
+    // reported "length" or "content_filter", forcing "toolCalls" used to hide
+    // the cut-off and made the session execute half-written arguments.
+    const cleanReason =
+      finishReason === null || finishReason === "stop" || finishReason === "tool_calls";
+    const effectiveFinishReason: FinishReason =
+      toolCalls.length && cleanReason ? "toolCalls" : mapFinishReason(finishReason);
 
     const turn: AssistantTurn = {
       text: fullAssistantResponse,
@@ -228,19 +244,31 @@ export class OpenAiProvider extends BasicProvider implements Provider {
 
     if (fullReasoning) turn.reasoning = fullReasoning;
 
+    const result: ChatResult = { turn, usage };
+    if (malformedChunks) result.malformedChunks = malformedChunks;
+
+    if (parsedChunks === 0 && malformedChunks > 0) {
+      result.turn = { ...turn, text: "", toolCalls: [], finishReason: "other" };
+    }
+
     if (this.normalizeTextToolCalls) {
-      const normalized = normalizeToolMarkup(turn);
-      if (normalized !== turn) {
+      const normalized = normalizeToolMarkup(result.turn);
+      if (normalized !== result.turn) {
         logger.debug("Normalized tool calls emitted as text markup");
-        return { turn: normalized, usage };
+        // A markup-derived call must not upgrade a truncated or filtered turn
+        // into a clean tool loop: keep the reason the gateway reported.
+        result.turn =
+          normalized.finishReason === "toolCalls" && result.turn.finishReason !== "stop"
+            ? { ...normalized, finishReason: result.turn.finishReason }
+            : normalized;
       }
     }
 
-    for (const call of turn.toolCalls) {
+    for (const call of result.turn.toolCalls) {
       onEvent?.({ type: "toolCallEnd", id: call.id, name: call.name });
     }
 
-    return { turn, usage };
+    return result;
   }
 
   protected mapUsage(usage: OpenAIChatUsage): TokenUsage {
@@ -283,9 +311,10 @@ export class OpenAiProvider extends BasicProvider implements Provider {
 
     let turn: AssistantTurn;
     let usage: TokenUsage | undefined;
+    let malformedChunks: number | undefined;
 
     try {
-      ({ turn, usage } = await this._handleStream(response, options.onEvent));
+      ({ turn, usage, malformedChunks } = await this._handleStream(response, options.onEvent));
     } catch (err) {
       // Reading the body can fail on an abort too (the stream stops mid-chunk):
       // the caller's reason, not the transport error, is what travels up.
@@ -301,7 +330,12 @@ export class OpenAiProvider extends BasicProvider implements Provider {
       ? usage.promptTokens + usage.completionTokens
       : this.estimateHistoryTokens(messages);
 
-    return { turn, usage, costUsd: usage ? this.costOf(usage) : undefined };
+    return {
+      turn,
+      usage,
+      costUsd: usage ? this.costOf(usage) : undefined,
+      ...(malformedChunks ? { malformedChunks } : {}),
+    };
   }
 
   protected assertReady(): Model {

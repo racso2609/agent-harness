@@ -117,6 +117,30 @@ const applyProviderOptions = (provider: Provider, config: Config, type: string) 
   return provider;
 };
 
+// Turn-closing text is part of the answer, not only of the structured outcome:
+// without it the CLI shows the last model line ("I'll check that") and the user
+// never sees why the turn stopped. Structured outcome still carries the same
+// facts for callers that do not render text.
+const closureText = (headline: string, outcome: TurnOutcome): string => {
+  const parts = [headline];
+  if (outcome.pending.length) parts.push(`pending: ${outcome.pending.join(", ")}`);
+  if (outcome.next) parts.push(`next: ${outcome.next}`);
+  return parts.join(" · ");
+};
+
+const MAX_ITERATIONS_NOTICE = "Stopped: maximum tool iterations reached";
+const FINAL_RESULT_INSTRUCTION =
+  "The tools are done. Respond now with the final result using only the tool results already in the conversation. Do not call more tools.";
+const TOOL_ERROR_NOTICE = "Stopped: one or more tools failed";
+const TOOL_RETRY_INSTRUCTION =
+  "The following tools failed; retry them or explain precisely what could not be done:";
+const EMPTY_TURN_NOTICE = "Stopped: the model returned an empty response";
+const TRUNCATED_TURN_NOTICE = "Stopped: model output was truncated";
+const TRUNCATION_PENDING = "finish the answer within the output budget";
+const TRUNCATION_INSTRUCTION =
+  "The previous response was stopped before it could finish. Continue and finish the answer now with a smaller scope. Do not call tools.";
+const INVALID_TOOL_ARGS = "Tool arguments are not valid JSON or truncated";
+
 // Line of the delivery message that tells the parent the whole report is in
 // the artifact and that guessing instead of reading is not an option: the
 // dangerous failure is not the truncation itself but a parent that decides on
@@ -195,6 +219,9 @@ interface SessionManager {
   listSpawns: () => SpawnHandle[];
   // Children of this session, persisted across runs. Read-only after /resume.
   childHistory: () => SpawnHandle[];
+  // Closing summary of the last turn, restored on /resume so the CLI can
+  // report it again without parsing conversation text.
+  lastTurnOutcome: () => TurnOutcome | undefined;
   // Settled children whose result has not entered a parent turn yet.
   pendingSpawns: () => SpawnHandle[];
   // Waits for a background child to settle.
@@ -263,6 +290,8 @@ class SessionManagerImpl implements SessionManager {
   usage: SessionUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
   // Accumulated cost in USD for this session.
   costUsd = 0;
+  // Closing summary of the last turn, persisted with the session record.
+  protected lastOutcome?: TurnOutcome;
   // Subjects the user chose to "always allow" for the rest of the session.
   protected alwaysAllowed = new Set<string>();
   // Injected handler for interactive approvals. Undefined means deny.
@@ -420,6 +449,7 @@ class SessionManagerImpl implements SessionManager {
       totalTokens: 0,
     };
     this.costUsd = record.costUsd ?? 0;
+    this.lastOutcome = record.lastOutcome;
 
     await this.initializeClassifier();
 
@@ -499,6 +529,7 @@ class SessionManagerImpl implements SessionManager {
       costUsd: this.costUsd,
       spawns: this.spawnHistory.length ? this.spawnHistory : undefined,
       deliveredSpawns: deliveredSpawns.length ? deliveredSpawns : undefined,
+      lastOutcome: this.lastOutcome,
     };
 
     this.store.save(record);
@@ -748,6 +779,10 @@ class SessionManagerImpl implements SessionManager {
     return [...this.spawnHistory];
   }
 
+  lastTurnOutcome(): TurnOutcome | undefined {
+    return this.lastOutcome;
+  }
+
   // Conversation as the UI reads it back, oldest first. Provider-only messages
   // (system persona, compaction memory, tool output) and assistant turns with
   // no text are filtered out here so every consumer sees the same thing.
@@ -877,10 +912,10 @@ class SessionManagerImpl implements SessionManager {
   protected formatSpawnResult(handle: SpawnHandle): string {
     const max = childResultBudget(this.config.config.sessions?.childResultMaxChars);
     const header = `[spawn ${handle.spawnId} · ${handle.agentId} · ${handle.status}]`;
-// A cancelled child has no report to deliver: say so, and write no artifact
-// for an outcome the user asked to stop. settle() always records the
-// cancellation summary, so it is present here.
-if (handle.status === "cancelled") return `${header} ${handle.summary ?? "cancelled"}`;
+    // A cancelled child has no report to deliver: say so, and write no artifact
+    // for an outcome the user asked to stop. settle() always records the
+    // cancellation summary, so it is present here.
+    if (handle.status === "cancelled") return `${header} ${handle.summary ?? "cancelled"}`;
 
     const report =
       handle.status === "error"
@@ -1062,6 +1097,7 @@ if (handle.status === "cancelled") return `${header} ${handle.summary ?? "cancel
         : await this.runAgentLoop(prompt, onEvent, options);
 
     this.recordUsage(response);
+    this.lastOutcome = response.outcome;
     this.save();
     await this.maybeAutoCompact();
     return response;
@@ -1092,11 +1128,13 @@ if (handle.status === "cancelled") return `${header} ${handle.summary ?? "cancel
       totalTokens: 0,
     };
     let costUsd = 0;
-    let lastText = "";
-
-    // Work the turn could not finish, surfaced in the response outcome so the
-    // caller can report it without parsing text.
+    // Failures are tracked twice: all of them go into an unfinished turn's
+    // pending list, but only the ones that survived one forced retry make a
+    // final answer a failure.
     const failedTools: string[] = [];
+    const retriedTools = new Set<string>();
+    const unresolvedTools = new Set<string>();
+    let appliedToolResults = 0;
 
     for (let iteration = 0; iteration < maxIterations; iteration++) {
       // An abort is never retried: a cancelled turn must not spend another
@@ -1111,7 +1149,6 @@ if (handle.status === "cancelled") return `${header} ${handle.summary ?? "cancel
 
       this.addUsage(usage, result.usage);
       costUsd += result.costUsd ?? 0;
-      lastText = result.turn.text;
 
       const toolCalls = result.turn.toolCalls ?? [];
       // An answer with neither text nor a tool call is the gateway coming back
@@ -1129,37 +1166,103 @@ if (handle.status === "cancelled") return `${header} ${handle.summary ?? "cancel
         continue;
       }
 
-      // The empty answer is not persisted: an assistant message with no content
-      // and no tool call only pollutes the history and confuses the UI.
-      if (!empty) this.appendAssistant(result.turn.text, toolCalls);
+      if (empty) {
+        const outcome: TurnOutcome = {
+          status: "incomplete",
+          pending: [...failedTools, "get a non-empty answer from the model"],
+          next: "Retry the turn; if it persists, check the gateway quota and status.",
+        };
 
-      if (!empty) {
-        // With no tool calls this is the final answer; with them, keep looping
-        // and feed the results back.
-        if (result.turn.finishReason !== "toolCalls" || toolCalls.length === 0) {
-          return {
-            text: result.turn.text,
-            usage,
-            costUsd,
-            outcome: this.outcomeOf(failedTools),
-          };
-        }
-      } else {
         return {
-          text: "Stopped: the model returned an empty response",
+          text: EMPTY_TURN_NOTICE,
           usage,
           costUsd,
-          outcome: {
-            status: "incomplete",
-            pending: [...failedTools, "get a non-empty answer from the model"],
-            next: "Retry the turn; if it persists, check the gateway quota and status.",
-          },
+          outcome,
         };
       }
 
+      // A cut-off ("length" or "contentFilter") is not an answer. The partial
+      // text and its possibly truncated tool calls are dropped: one explicit
+      // continuation with no tools produces the text that closes the turn.
+      const stoppedEarly =
+        result.turn.finishReason === "length" || result.turn.finishReason === "contentFilter";
+
+      if (stoppedEarly) {
+        const outcome: TurnOutcome = {
+          status: "incomplete",
+          pending: [
+            result.turn.finishReason === "length"
+              ? TRUNCATION_PENDING
+              : "finish the answer after the content filter",
+          ],
+          next: "Reply with a smaller scope, or raise the output budget.",
+        };
+
+        if (options.signal?.aborted) throw options.signal.reason;
+
+        this.history.push(this.userMessage(TRUNCATION_INSTRUCTION, { unprompted: true }));
+        const continued = await provider.chat(this.history, {
+          tools: [],
+          onEvent,
+          signal: options.signal,
+        });
+        this.addUsage(usage, continued.usage);
+        costUsd += continued.costUsd ?? 0;
+
+        // The continuation text replaces the cut-off one in history: the
+        // partial answer is never presented as what the session concluded.
+        const text = continued.turn.text.trim()
+          ? continued.turn.text
+          : closureText(TRUNCATED_TURN_NOTICE, outcome);
+        this.appendAssistant(text, []);
+
+        return { text, usage, costUsd, outcome };
+      }
+
+      this.appendAssistant(result.turn.text, toolCalls);
+
+      if (result.turn.finishReason !== "toolCalls" || toolCalls.length === 0) {
+        // An error the model could not resolve after its one retry is a real
+        // failure: replacing optimistic text keeps the answer honest.
+        if (unresolvedTools.size) {
+          const outcome: TurnOutcome = {
+            status: "toolError",
+            pending: [...unresolvedTools],
+            next: "Review the failing tool output and retry.",
+          };
+
+          return {
+            text: closureText(TOOL_ERROR_NOTICE, outcome),
+            usage,
+            costUsd,
+            outcome,
+          };
+        }
+
+        return {
+          text: result.turn.text,
+          usage,
+          costUsd,
+          outcome: this.outcomeOf(),
+        };
+      }
+
+      const retryNames: string[] = [];
+
       for (const call of toolCalls) {
         const toolResult = await this.runTool(call, onEvent, options.signal);
-        if (toolResult.isError) failedTools.push(call.name);
+        appliedToolResults++;
+
+        if (toolResult.isError) {
+          failedTools.push(call.name);
+          if (retriedTools.has(call.name)) {
+            unresolvedTools.add(call.name);
+          } else if (!retryNames.includes(call.name)) {
+            retriedTools.add(call.name);
+            retryNames.push(call.name);
+          }
+        }
+
         const content = toolResult.isError
           ? `[tool error] ${toolResult.output}`
           : toolResult.output;
@@ -1169,32 +1272,83 @@ if (handle.status === "cancelled") return `${header} ${handle.summary ?? "cancel
           content,
         });
       }
+
+      // One explicit retry per failed tool, independent of maxIterations. The
+      // instruction is unprompted: the model sees it, /resume does not show it.
+      if (retryNames.length) {
+        this.history.push(
+          this.userMessage(`${TOOL_RETRY_INSTRUCTION} ${retryNames.join(", ")}`, {
+            unprompted: true,
+          }),
+        );
+      }
     }
 
-    return {
-      text: lastText || "Stopped: maximum tool iterations reached",
-      usage,
-      costUsd,
-      outcome: {
-        status: "incomplete",
-        pending: [...failedTools, "finish the turn within tools.maxIterations"],
-        next: "Reply with a smaller scope, or raise tools.maxIterations.",
-      },
+    const outcome: TurnOutcome = {
+      status: "incomplete",
+      pending: [...new Set(failedTools), "finish the turn within tools.maxIterations"],
+      next: "Reply with a smaller scope, or raise tools.maxIterations.",
     };
+    const resultVerb = appliedToolResults === 1 ? "result was" : "results were";
+    const headline = `${MAX_ITERATIONS_NOTICE}; ${appliedToolResults} tool ${resultVerb} applied`;
+    let finalText = closureText(headline, outcome);
+
+    if (options.signal?.aborted) throw options.signal.reason;
+    this.history.push(this.userMessage(FINAL_RESULT_INSTRUCTION, { unprompted: true }));
+
+    try {
+      const final = await provider.chat(this.history, {
+        tools: [],
+        onEvent,
+        signal: options.signal,
+      });
+      this.addUsage(usage, final.usage);
+      costUsd += final.costUsd ?? 0;
+
+      if (final.turn.text.trim() && final.turn.finishReason !== "length") {
+        finalText = final.turn.text;
+      }
+    } catch (err) {
+      if (options.signal?.aborted) throw options.signal.reason;
+      logger.warn(`Final result call failed: ${String(err)}`);
+    }
+
+    this.appendAssistant(finalText, []);
+
+    return { text: finalText, usage, costUsd, outcome };
   }
 
   // Tool calls run sequentially in v1 so ordering and logs stay predictable.
-  // Builds the structured outcome for a turn that reached its answer.
-  protected outcomeOf(failedTools: string[]): TurnOutcome {
-    if (failedTools.length) {
-      return {
-        status: "toolError",
-        pending: failedTools,
-        next: "Review the failing tool output and retry.",
-      };
+  // A model that produced a final answer succeeded: a tool error it recovered
+  // from is part of that answer, not a separate failure state.
+  protected outcomeOf(): TurnOutcome {
+    return { status: "completed", pending: [] };
+  }
+
+  // Validates the wire arguments before anything reaches a tool. A truncated
+  // stream can leave a call name with half its JSON; executing it would hand
+  // the tool an invented or partial object.
+  protected toolArgumentError(call: ToolCall): string | undefined {
+    if (call.parseError) return call.parseError;
+
+    if (call.rawArgs?.trim()) {
+      try {
+        JSON.parse(call.rawArgs);
+      } catch {
+        return INVALID_TOOL_ARGS;
+      }
     }
 
-    return { status: "completed", pending: [] };
+    if (
+      call.args === undefined ||
+      call.args === null ||
+      typeof call.args !== "object" ||
+      Array.isArray(call.args)
+    ) {
+      return INVALID_TOOL_ARGS;
+    }
+
+    return undefined;
   }
 
   protected async runTool(
@@ -1203,6 +1357,12 @@ if (handle.status === "cancelled") return `${header} ${handle.summary ?? "cancel
     signal?: AbortSignal,
   ): Promise<ToolResult> {
     logger.info(`Tool call: ${call.name} ${this.preview(call.args)}`);
+
+    const argumentError = this.toolArgumentError(call);
+    if (argumentError) {
+      logger.warn(`Tool ${call.name} failed: ${this.preview(argumentError)}`);
+      return { output: argumentError, isError: true };
+    }
 
     const result = await this.tools.execute(this.toolContext(call, onEvent, signal), call);
 

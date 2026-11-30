@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { env, harnessHome } from "@/utils/env";
-import { History } from "@/types/providers";
+import { History, TurnOutcome } from "@/types/providers";
 import type { SpawnHandle } from "@/session/spawn";
 import type { SessionUsage } from "@/types/session";
 
@@ -35,6 +35,9 @@ export interface SessionRecord {
   // A settled child missing from this list is still owed to the parent and
   // is queued again on resume; one listed here is never delivered twice.
   deliveredSpawns?: string[];
+  // How the last turn ended. Kept outside history so a failed close survives
+  // /resume without adding a synthetic assistant message to the conversation.
+  lastOutcome?: TurnOutcome;
 }
 
 const DEFAULT_SESSIONS_DIR = path.join(harnessHome(), "sessions");

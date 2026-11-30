@@ -73,6 +73,10 @@ export const showChildHistory = (harness: IHarness, ui: UiAdapter) => {
 export const showConversation = (harness: IHarness, ui: UiAdapter) => {
   const entries = harness.conversation();
   if (entries.length) ui.render({ type: "conversation", entries });
+  // The last close is persisted outside history: painting it here is what
+  // makes a failed/incomplete turn survive /resume as a visible notice.
+  const outcome = harness.lastTurnOutcome?.();
+  if (outcome) ui.render({ type: "turnEnd", outcome });
 };
 
 // Thrown by resolveResume() when resuming cannot be honoured. It escapes
