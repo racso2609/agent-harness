@@ -8,16 +8,18 @@ es un issue con evidencia en código, plan y criterio de cierre observable. No s
 del TODO todavía: cuando se decida ejecutarlas, el cuerpo se mueve al TODO del paquete
 que corresponda y el cierre al journal.
 
-Estado: `abierto` salvo 05 y 06, cerrados con `09ddff6` (cuerpo en
+Estado: `abierto` salvo 01, 02, 03 (cerrados con `96cede6`, cuerpo en
+[`docs/journal/core/p1-turn-closure.md`](../journal/core/p1-turn-closure.md)) y 05/06,
+cerrados con `09ddff6` (cuerpo en
 [`docs/journal/cli/p6-auto-continuation.md`](../journal/cli/p6-auto-continuation.md)).
 Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` = SDK,
 `cli` = cliente de terminal, `both` = contrato compartido.
 
 | ID  | Issue                                                                                        | Área | Prioridad | Raíz                          |
 | --- | -------------------------------------------------------------------------------------------- | ---- | --------- | ----------------------------- |
-| 01  | [Tope de iteraciones devuelve texto viejo](01-tope-iteraciones-respuesta-vieja.md)           | core | P1        | `SessionManager.ts:1174`      |
-| 02  | [Fallo de tool no bloquea la respuesta](02-fallo-tool-no-bloquea-respuesta.md)               | core | P1        | `SessionManager.ts:1188`      |
-| 03  | [`finishReason` truncado cuenta como final](03-finish-reason-truncado-como-final.md)         | core | P1        | `SessionManager.ts:1139`      |
+| 01  | [Tope de iteraciones devuelve texto viejo](01-tope-iteraciones-respuesta-vieja.md)           | core | P1        | `SessionManager.ts:1287`      |
+| 02  | [Fallo de tool no bloquea la respuesta](02-fallo-tool-no-bloquea-respuesta.md)               | core | P1        | `SessionManager.ts:1228`      |
+| 03  | [`finishReason` truncado cuenta como final](03-finish-reason-truncado-como-final.md)         | core | P1        | `SessionManager.ts:1187`      |
 | 04  | [Respuesta vacía sin rastro](04-respuesta-vacia-sin-rastro.md)                               | core | P2        | `SessionManager.ts:1123`      |
 | 05  | [Auto-continuación al final del turno muerta](05-auto-continuacion-fin-turno-muerto.md)      | cli  | P1        | `MainLoop.ts:506`             |
 | 06  | [Tope de auto-continuación nunca se cuenta](06-tope-auto-continuacion-no-contado.md)         | cli  | P1        | `MainLoop.ts:330`             |

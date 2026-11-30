@@ -1,6 +1,6 @@
 # ISSUE-02 — Fallo de tool no bloquea la respuesta
 
-Prioridad: P1 · Área: core · Estado: abierto
+Prioridad: P1 · Área: core · Estado: cerrado · hecho: `96cede6`
 
 ## Síntoma
 

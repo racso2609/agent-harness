@@ -1,6 +1,6 @@
 # ISSUE-03 — `finishReason` truncado cuenta como respuesta final
 
-Prioridad: P1 · Área: core · Estado: abierto
+Prioridad: P1 · Área: core · Estado: cerrado · hecho: `96cede6`
 
 ## Síntoma
 

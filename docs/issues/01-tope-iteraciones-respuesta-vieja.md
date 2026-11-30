@@ -1,6 +1,6 @@
 # ISSUE-01 — Tope de iteraciones devuelve texto viejo como respuesta
 
-Prioridad: P1 · Área: core · Estado: abierto
+Prioridad: P1 · Área: core · Estado: cerrado · hecho: `96cede6`
 
 ## Síntoma
 
