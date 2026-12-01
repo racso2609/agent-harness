@@ -8,9 +8,8 @@ es un issue con evidencia en código, plan y criterio de cierre observable. No s
 del TODO todavía: cuando se decida ejecutarlas, el cuerpo se mueve al TODO del paquete
 que corresponda y el cierre al journal.
 
-Estado: `abierto` salvo 01/02/03 (`96cede6`, `p1-turn-closure.md`), 05/06 (`09ddff6`,
-`p6-auto-continuation.md`), y 09/18 (`e6d4f2c`, `p1-turn-closure-18-09.md`).
-Cuerpos en [`docs/journal/`](../journal/README.md).
+Estado: `abierto` salvo 01/02/03 (`96cede6`), 05/06 (`09ddff6`), 09/18 (`e6d4f2c`),
+11 (`553f3c6`). Cuerpos en [`docs/journal/`](../journal/README.md).
 Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` = SDK,
 `cli` = cliente de terminal, `both` = contrato compartido.
 
@@ -26,7 +25,7 @@ Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` =
 | 08  | [Timeout del hijo pierde sus hallazgos](08-timeout-hijo-pierde-findings.md)                  | core | P1        | `SessionManager.ts:819`       |
 | 09  | [`outcome` del hijo se descarta](09-outcome-del-hijo-descartado.md)                          | core | P1        | `spawn.ts:291`                |
 | 10  | [Hijos `running` tras reinicio](10-hijos-running-tras-restart.md)                            | both | P2        | `SessionManager.ts:383`       |
-| 11  | [Provider sin timeout de petición ni de stream](11-provider-sin-timeout.md)                  | core | P1        | `basic.ts:48`                 |
+| 11  | [Provider sin timeout de petición ni de stream](11-provider-sin-timeout.md)                  | core | P1        | `basic.ts:61`                 |
 | 12  | [MCP: timeout fijo y sin reintento](12-mcp-timeout-sin-retry.md)                             | core | P2        | `McpManager.ts:429`           |
 | 13  | [Compactación pierde el contexto antiguo](13-compactacion-pierde-contexto.md)                | core | P1        | `history.ts:81`               |
 | 14  | [`ask()` solo persiste al terminar](14-ask-guarda-solo-al-final.md)                          | core | P1        | `SessionManager.ts:1059`      |

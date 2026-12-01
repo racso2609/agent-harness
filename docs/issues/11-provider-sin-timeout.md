@@ -1,6 +1,8 @@
 # ISSUE-11 — Provider sin timeout de petición ni de stream
 
-Prioridad: P1 · Área: core · Estado: abierto
+Prioridad: P1 · Área: core · Estado: cerrado · hecho: `553f3c6`
+
+Cuerpo movido a `docs/journal/core/p1-provider-timeout-11.md` al cerrar.
 
 ## Síntoma
 
