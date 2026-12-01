@@ -1,6 +1,8 @@
 # ISSUE-09 — `outcome` del hijo se descarta
 
-Prioridad: P1 · Área: core · Estado: abierto
+Prioridad: P1 · Área: core · Estado: cerrado · hecho: `e6d4f2c`
+
+Cuerpo movido a `docs/journal/core/p1-turn-closure-18-09.md` al cerrar.
 
 ## Síntoma
 

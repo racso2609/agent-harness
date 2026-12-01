@@ -8,10 +8,9 @@ es un issue con evidencia en código, plan y criterio de cierre observable. No s
 del TODO todavía: cuando se decida ejecutarlas, el cuerpo se mueve al TODO del paquete
 que corresponda y el cierre al journal.
 
-Estado: `abierto` salvo 01, 02, 03 (cerrados con `96cede6`, cuerpo en
-[`docs/journal/core/p1-turn-closure.md`](../journal/core/p1-turn-closure.md)) y 05/06,
-cerrados con `09ddff6` (cuerpo en
-[`docs/journal/cli/p6-auto-continuation.md`](../journal/cli/p6-auto-continuation.md)).
+Estado: `abierto` salvo 01/02/03 (`96cede6`, `p1-turn-closure.md`), 05/06 (`09ddff6`,
+`p6-auto-continuation.md`), y 09/18 (`e6d4f2c`, `p1-turn-closure-18-09.md`).
+Cuerpos en [`docs/journal/`](../journal/README.md).
 Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` = SDK,
 `cli` = cliente de terminal, `both` = contrato compartido.
 
@@ -25,7 +24,7 @@ Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` =
 | 06  | [Tope de auto-continuación nunca se cuenta](06-tope-auto-continuacion-no-contado.md)         | cli  | P1        | `MainLoop.ts:330`             |
 | 07  | [`shell`: timeout duro sin reanudación](07-shell-timeout-sin-reanudacion.md)                 | core | P1        | `shell.ts:65`                 |
 | 08  | [Timeout del hijo pierde sus hallazgos](08-timeout-hijo-pierde-findings.md)                  | core | P1        | `SessionManager.ts:819`       |
-| 09  | [`outcome` del hijo se descarta](09-outcome-del-hijo-descartado.md)                          | core | P1        | `spawn.ts:286`                |
+| 09  | [`outcome` del hijo se descarta](09-outcome-del-hijo-descartado.md)                          | core | P1        | `spawn.ts:291`                |
 | 10  | [Hijos `running` tras reinicio](10-hijos-running-tras-restart.md)                            | both | P2        | `SessionManager.ts:383`       |
 | 11  | [Provider sin timeout de petición ni de stream](11-provider-sin-timeout.md)                  | core | P1        | `basic.ts:48`                 |
 | 12  | [MCP: timeout fijo y sin reintento](12-mcp-timeout-sin-retry.md)                             | core | P2        | `McpManager.ts:429`           |
@@ -34,7 +33,7 @@ Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` =
 | 15  | [Normalizador borra tool calls malformados](15-normalizador-markup-borra-intencion.md)       | core | P1        | `normalizeToolMarkup.ts:88`   |
 | 16  | [Errores de tool disfrazados de respuesta](16-errores-tool-disfrazados.md)                   | core | P2        | `ToolRegistry.ts:66`          |
 | 17  | [Agente inexistente cae al `default`](17-agente-desconocido-cae-default.md)                  | core | P2        | `SessionManager.ts:1707`      |
-| 18  | [Persistencia de sesión no atómica](18-persistencia-no-atomica.md)                           | core | P1        | `SessionStore.ts:50`          |
+| 18  | [Persistencia de sesión no atómica](18-persistencia-no-atomica.md)                           | core | P1        | `atomicFile.ts:27`            |
 | 19  | [Resume con provider ido crea sesión vacía](19-resume-provider-ausente-crea-sesion-vacia.md) | cli  | P2        | `SessionManager.ts:365`       |
 | 20  | [Sin watcher ni trabajo en segundo plano](20-watcher-background-jobs.md)                     | both | P1        | `shell.ts:97`, `spawn.ts:273` |
 | 21  | [Sin reparto multiagente de reviews](21-split-multiagente-code-review.md)                    | core | P2        | `SessionManager.ts:1160`      |

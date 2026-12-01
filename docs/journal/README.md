@@ -28,6 +28,7 @@ publicada.
 | 2026-11-07 | core    | [0–8](core/0-8-mvp.md)                         | split core/cli, session manager, agentes, tooling §4.1–4.3, MVP lazy de skills                                            | —                                          |
 | 2026-11-07 | core    | [§8–§9](core/s8-s9-reporting.md)               | Contrato de spawn público, listener, estado consultable, persistencia, progreso, `onOutput`, cierre                       | `baf5b93`, `267d271`, `c48b9a1`, `d92b818` |
 | 2026-11-28 | core    | [P1 cierre del turno](core/p1-turn-closure.md) | ISSUE-01/02/03: cierre con tools agotados, reintento de tools fallidas, `finishReason` truncado                           | `96cede6`                                  |
+| 2026-12-01 | core    | [P1 persistencia/hijos](core/p1-turn-closure-18-09.md) | ISSUE-18/09: save atómico con backup/recuperación, outcome de hijo propagado y visible en continuación | `e6d4f2c`                                  |
 
 ## Releases
 
