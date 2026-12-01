@@ -139,6 +139,8 @@ class MainLoop {
   // with a fresh budget instead of inheriting the spend of a previous run, which
   // would leave the user capped by turns they never saw.
   private autoContinuations = 0;
+  // Aborts the in-flight ask() on SIGINT.
+  protected turnAbort: AbortController | null = null;
 
   constructor(options: MainLoopOptions = {}) {
     this.config = options.config ?? new Config();
@@ -295,19 +297,20 @@ class MainLoop {
     return this.renderer ? this.renderer instanceof TuiUiAdapter : this.tui;
   }
 
-  // Ctrl-C triggers cleanup and exit.
-  //
-  // The first one runs shutdown(); a second one during the wait means the user
-  // will not wait any longer, so it releases the terminal and exits without
-  // entering shutdown() again (`closing` is already set). The servers the first
-  // one was still closing are children of this process: the exit kills what is
-  // left of them.
+  // Ctrl-C triggers cleanup and exit. A first SIGINT during a turn aborts the
+  // in-flight ask so the provider stops waiting; a second SIGINT, or one while
+  // idle, shuts down.
   protected installKeyHandlers() {
     process.on("SIGINT", () => {
       if (this.closing) {
         this.ui.close();
         process.exit(130);
+        return;
+      }
 
+      if (this.turnInFlight && this.turnAbort && !this.turnAbort.signal.aborted) {
+        this.turnAbort.abort(new Error("Turn interrupted by SIGINT"));
+        this.ui.render({ type: "notice", message: "Interrupting turn..." });
         return;
       }
 
@@ -477,6 +480,7 @@ class MainLoop {
       // From here until turnEnd the loop owes the user an answer: no child settling
       // in between may start a turn of its own.
       this.turnInFlight = true;
+      this.turnAbort = new AbortController();
       // A turn nobody asked for carries the batch it was queued for: delivering it
       // is the work it owed.
       const owed = turn.continuation ? (turn.batch ?? []) : [];
@@ -484,6 +488,7 @@ class MainLoop {
 
       try {
         const { text, images, outcome } = await this.harness.ask(prompt, {
+          signal: this.turnAbort.signal,
           onEvent: (event) => {
             for (const uiEvent of toUiEvents(event)) this.ui.render(uiEvent);
           },
@@ -515,6 +520,7 @@ class MainLoop {
         // was taken already, so the loop has no parked resolver to infer from,
         // and a render that throws cannot leave the flag hanging.
         this.turnInFlight = false;
+        this.turnAbort = null;
         this.maybeContinue({
           atTurnEnd: true,
           userPrompt: queuedUserPrompt || (userPrompt && deliveredOwed),
@@ -531,6 +537,7 @@ class MainLoop {
         this.printStatus();
       } catch (err) {
         this.turnInFlight = false;
+        this.turnAbort = null;
         this.maybeContinue({
           atTurnEnd: true,
           userPrompt: this.queue.some((entry) => !entry.continuation),

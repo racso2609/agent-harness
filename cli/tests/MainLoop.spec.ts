@@ -182,6 +182,26 @@ describe("MainLoop shutdown", () => {
 });
 
 describe("MainLoop Ctrl-C", () => {
+  it("aborts the in-flight turn on first SIGINT", async () => {
+    const exits: number[] = [];
+    vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      exits.push(code ?? 0);
+    }) as never);
+
+    const { events, ui } = makeUi();
+    const loop = new MainLoop({ ui });
+    const abort = new AbortController();
+    loop["turnInFlight"] = true;
+    loop["turnAbort"] = abort;
+    listen(loop);
+
+    process.emit("SIGINT");
+
+    expect(abort.signal.aborted).toBe(true);
+    expect(notices(events)).toContain("Interrupting turn...");
+    expect(exits).toEqual([]);
+  });
+
   it("closes the terminal and exits when a second SIGINT arrives during the wait", async () => {
     vi.useFakeTimers();
     const { exits, closed, loop } = boot({ closeMcp: () => new Promise<void>(() => {}) });

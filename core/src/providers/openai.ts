@@ -72,17 +72,28 @@ export class OpenAiProvider extends BasicProvider implements Provider {
   // When true, tool calls emitted as text markup are normalized (see
   // normalizeToolMarkup). Enabled by default; toggled via config.
   normalizeTextToolCalls = true;
+  protected streamIdleTimeoutMs = 30_000;
   protected _onChunk: (content: string, done: boolean) => Promise<void> = async () => {};
 
   constructor(
     url: string,
     apikey: string,
     defaultModel: string,
-    onChunk?: (content: string, done: boolean) => Promise<void>,
+    options?:
+      | ((content: string, done: boolean) => Promise<void>)
+      | {
+          onChunk?: (content: string, done: boolean) => Promise<void>;
+          requestTimeoutMs?: number;
+          streamIdleTimeoutMs?: number;
+        },
   ) {
-    super(url, apikey);
+    const opts = typeof options === "function" ? { onChunk: options } : options;
+    super(url, apikey, opts?.requestTimeoutMs);
     this.model = defaultModel;
-    if (onChunk) this._onChunk = onChunk;
+    if (opts?.onChunk) this._onChunk = opts.onChunk;
+    if (opts?.streamIdleTimeoutMs !== undefined) {
+      this.streamIdleTimeoutMs = opts.streamIdleTimeoutMs;
+    }
   }
 
   async initialize() {
@@ -127,6 +138,7 @@ export class OpenAiProvider extends BasicProvider implements Provider {
   protected async _handleStream(
     response: Response,
     onEvent?: ChatEventListener,
+    signal?: AbortSignal,
   ): Promise<ChatResult> {
     // A fetch that was aborted (or mocked) can resolve without a body: fail
     // loudly instead of crashing on a non-null assertion.
@@ -142,6 +154,35 @@ export class OpenAiProvider extends BasicProvider implements Provider {
     let parsedChunks = 0;
     let malformedChunks = 0;
     const partialCalls = new Map<number, PartialToolCall>();
+    const idleTimeoutMs = this.streamIdleTimeoutMs;
+    let idleTimedOut = false;
+    const idleReason = new Error(`Stream idle timed out after ${idleTimeoutMs}ms`);
+
+    const readWithIdleTimeout = async () => {
+      if (signal?.aborted) throw signal.reason ?? new Error("Request aborted");
+      if (idleTimeoutMs <= 0) return reader.read();
+
+      let timer: NodeJS.Timeout | undefined;
+      const onAbort = () => {
+        if (timer) clearTimeout(timer);
+      };
+
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        return await Promise.race([
+          reader.read(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              idleTimedOut = true;
+              reject(idleReason);
+            }, idleTimeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      }
+    };
 
     const processLine = (line: string) => {
       const trimmed = line.trim();
@@ -197,20 +238,28 @@ export class OpenAiProvider extends BasicProvider implements Provider {
       }
     };
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
+    try {
+      while (true) {
+        const { value, done } = await readWithIdleTimeout();
+        if (done) break;
 
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
 
-      for (const line of lines) processLine(line);
+        for (const line of lines) processLine(line);
+      }
+
+      // A final SSE line without a trailing newline used to vanish with the
+      // buffer. Give it the same treatment as every other line.
+      if (buffer.trim()) processLine(buffer);
+    } catch (err) {
+      if (idleTimedOut) {
+        await reader.cancel().catch(() => {});
+        throw idleReason;
+      }
+      throw err;
     }
-
-    // A final SSE line without a trailing newline used to vanish with the
-    // buffer. Give it the same treatment as every other line.
-    if (buffer.trim()) processLine(buffer);
 
     const toolCalls: ToolCall[] = [...partialCalls.entries()]
       .sort(([left], [right]) => left - right)
@@ -314,7 +363,11 @@ export class OpenAiProvider extends BasicProvider implements Provider {
     let malformedChunks: number | undefined;
 
     try {
-      ({ turn, usage, malformedChunks } = await this._handleStream(response, options.onEvent));
+      ({ turn, usage, malformedChunks } = await this._handleStream(
+        response,
+        options.onEvent,
+        options.signal,
+      ));
     } catch (err) {
       // Reading the body can fail on an abort too (the stream stops mid-chunk):
       // the caller's reason, not the transport error, is what travels up.

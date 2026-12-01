@@ -100,9 +100,21 @@ export interface SpawnOptions {
 // are keyed by a free-form instance id, so several entries can share a type.
 const PROVIDER_FACTORIES: Record<
   string,
-  (config: { url: string; apikey: string }, model: string) => Provider
+  (
+    config: {
+      url: string;
+      apikey: string;
+      requestTimeoutMs?: number;
+      streamIdleTimeoutMs?: number;
+    },
+    model: string,
+  ) => Provider
 > = {
-  openai: (config, model) => new OpenAiProvider(config.url, config.apikey, model),
+  openai: (config, model) =>
+    new OpenAiProvider(config.url, config.apikey, model, {
+      requestTimeoutMs: config.requestTimeoutMs,
+      streamIdleTimeoutMs: config.streamIdleTimeoutMs,
+    }),
 };
 
 // Resolves the backend type of a provider entry, defaulting to "openai" so
@@ -1096,7 +1108,11 @@ class SessionManagerImpl implements SessionManager {
   }
 
   // Classifies the prompt and dispatches it to text or image generation.
-  async ask(prompt: string, onEvent?: ChatEventListener, options: AskTurnOptions = {}) {
+  async ask(
+    prompt: string,
+    onEvent?: ChatEventListener,
+    options: AskTurnOptions & { signal?: AbortSignal } = {},
+  ) {
     if (!this.provider) throw new Error("Session not initialized");
     // Already cancelled: do not spend a classification call nor touch history.
     if (options.signal?.aborted) throw options.signal.reason;
@@ -1938,7 +1954,13 @@ class SessionManagerImpl implements SessionManager {
   // Resolves the factory for the given provider instance id and instantiates it.
   protected createProvider(
     name: string,
-    config: { type?: string; url: string; apikey: string },
+    config: {
+      type?: string;
+      url: string;
+      apikey: string;
+      requestTimeoutMs?: number;
+      streamIdleTimeoutMs?: number;
+    },
     model: string,
   ) {
     const type = providerType(config);

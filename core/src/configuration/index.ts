@@ -13,6 +13,10 @@ interface ProviderConfig {
   // Preferred model for this instance; used as the fallback when the active
   // model does not exist on the target instance.
   model?: string;
+  // Wall-clock budget for a request to reach headers/body. 0 disables it.
+  requestTimeoutMs?: number;
+  // Idle budget between streamed chunks. 0 disables it.
+  streamIdleTimeoutMs?: number;
 }
 
 // Provider entry as listed by Config, with its instance id resolved.

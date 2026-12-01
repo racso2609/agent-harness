@@ -2,11 +2,13 @@ export abstract class BasicProvider {
   url: string;
 
   protected apikey: string;
+  protected requestTimeoutMs = 60_000;
 
-  constructor(url: string, apikey: string) {
+  constructor(url: string, apikey: string, requestTimeoutMs?: number) {
     this.url = url;
     // TODO: secure storage
     this.apikey = apikey;
+    if (requestTimeoutMs !== undefined) this.requestTimeoutMs = requestTimeoutMs;
   }
 
   protected format(content: string): string {
@@ -50,22 +52,56 @@ export abstract class BasicProvider {
     init: RequestInit & { timeout?: number } = {},
     stream: boolean = false,
   ): Promise<T | Response> {
+    const { timeout, signal, ...rest } = init;
+    const timeoutMs = timeout ?? this.requestTimeoutMs;
+    const controller = new AbortController();
+    const timeoutReason = new Error(`Request timed out after ${timeoutMs}ms`);
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+    const abortFromCaller = () => controller.abort(signal?.reason);
+    const abortFromTimeout = () => {
+      timedOut = true;
+      controller.abort(timeoutReason);
+    };
+
+    if (signal) {
+      if (signal.aborted) abortFromCaller();
+      else signal.addEventListener("abort", abortFromCaller, { once: true });
+    }
+    if (timeoutMs > 0) timer = setTimeout(abortFromTimeout, timeoutMs);
+
     let response: Response;
 
     try {
       response = await fetch(`${this.url}${path}`, {
-        ...init,
+        ...rest,
+        signal: controller.signal,
         headers: {
           Authorization: `Bearer ${this.apikey}`,
           "Content-Type": "application/json",
         },
       });
     } catch (err) {
-      if (init.signal?.aborted) throw init.signal.reason ?? err;
+      if (timedOut) throw timeoutReason;
+      if (signal?.aborted) throw signal.reason ?? err;
+      if (controller.signal.aborted) throw controller.signal.reason ?? err;
       throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", abortFromCaller);
     }
 
-    if (!response.ok) throw new Error(await response.clone().text());
+    if (!response.ok) {
+      const body = await response
+        .clone()
+        .text()
+        .catch(() => "");
+      throw new Error(
+        body
+          ? `Gateway ${response.status}: ${body}`
+          : `Gateway ${response.status} ${response.statusText}`.trim(),
+      );
+    }
 
     if (stream) return response;
     return response.json() as Promise<T>;

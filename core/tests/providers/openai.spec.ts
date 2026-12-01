@@ -94,12 +94,16 @@ describe("OpenAiProvider", () => {
       await loadModels(provider, fetchMock);
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock).toHaveBeenCalledWith(`${url}/models`, {
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        `${url}/models`,
+        expect.objectContaining({
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          signal: expect.any(AbortSignal),
+        }),
+      );
     });
 
     it("maps the response data to Model objects", async () => {
@@ -629,6 +633,58 @@ describe("OpenAiProvider", () => {
     });
   });
 
+  describe("timeouts and gateway errors", () => {
+    it("rejects when request never responds within requestTimeoutMs", async () => {
+      const timed = new OpenAiProvider(url, apiKey, DEFAULT_MODEL, { requestTimeoutMs: 20 });
+      await loadModels(timed, fetchMock);
+      fetchMock.mockImplementation((_u: string, init: RequestInit) => {
+        return new Promise((_resolve, reject) => {
+          init.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      });
+
+      await expect(timed.chat([{ role: "user", content: "hi" }])).rejects.toThrow(
+        /Request timed out after 20ms/,
+      );
+    });
+
+    it("rejects when stream goes idle past streamIdleTimeoutMs", async () => {
+      const timed = new OpenAiProvider(url, apiKey, DEFAULT_MODEL, { streamIdleTimeoutMs: 20 });
+      await loadModels(timed, fetchMock);
+      const encoder = new TextEncoder();
+      let push!: (chunk: string) => void;
+      const body = new ReadableStream({
+        start(controller) {
+          push = (chunk: string) => controller.enqueue(encoder.encode(chunk));
+          push(`data: {"choices":[{"delta":{"content":"hi"}}]}\n\n`);
+        },
+      });
+      fetchMock.mockResolvedValueOnce({ ok: true, body } as Response);
+
+      await expect(timed.chat([{ role: "user", content: "hi" }])).rejects.toThrow(
+        /Stream idle timed out after 20ms/,
+      );
+    });
+
+    it("includes HTTP status when error body is empty", async () => {
+      await loadModels(provider, fetchMock);
+      fetchMock.mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        statusText: "Too Many Requests",
+        clone: () => ({ text: async () => "" }),
+      } as Response);
+
+      await expect(provider.chat([{ role: "user", content: "hi" }])).rejects.toThrow(
+        "Gateway 429 Too Many Requests",
+      );
+    });
+  });
+
   describe("chat cancellation", () => {
     it("rejects with the signal reason as soon as the request is aborted", async () => {
       await loadModels(provider, fetchMock);
@@ -686,7 +742,8 @@ describe("OpenAiProvider", () => {
 
       const init = fetchMock.mock.calls.at(-1)?.[1] as RequestInit;
 
-      expect(init.signal).toBe(controller.signal);
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+      expect(init.signal?.aborted).toBe(false);
     });
   });
 
