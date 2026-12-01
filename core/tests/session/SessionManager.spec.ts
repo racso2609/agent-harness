@@ -1408,6 +1408,51 @@ describe("SessionManager spawn", () => {
     ]);
   });
 
+  it("carries the child's incomplete outcome into the handle and delivery", async () => {
+    stubProvider("ignored");
+    const chat = vi.mocked(OpenAiProvider.prototype.chat);
+    chat.mockReset();
+    // The child's own classifier may call chat before the turn: answer the
+    // tool-enabled request with a tool call and every other one with the close.
+    chat.mockImplementation(async (_history, options) =>
+      options?.tools?.length
+        ? {
+            turn: {
+              text: "",
+              toolCalls: [{ id: "call_1", name: "listDir", args: { path: "." } }],
+              finishReason: "toolCalls" as const,
+            },
+          }
+        : stopTurn("listed the workspace"),
+    );
+    const saved: unknown[] = [];
+    const session = makeSession({ tools: { maxIterations: 1, approval: "auto" } }, saved);
+
+    const handle = session.spawn("coder", "inspect the workspace");
+    const settled = await session.waitSpawn(handle.spawnId);
+
+    expect(settled?.status).toBe("done");
+    expect(settled?.outcome?.status).toBe("incomplete");
+    expect(settled?.outcome?.pending).toContain("finish the turn within tools.maxIterations");
+
+    // Same JSON round trip SessionStore performs on disk.
+    const persisted = JSON.parse(
+      JSON.stringify(
+        [...saved].reverse().find((record) => (record as { id?: string }).id === session.sessionId),
+      ),
+    );
+    const resumed = makeSession({}, saved);
+    resumed.store.load = vi.fn(() => persisted) as unknown as typeof resumed.store.load;
+    await expect(resumed.load(session.sessionId)).resolves.toBe(true);
+    expect(resumed.childHistory()[0].outcome?.status).toBe("incomplete");
+
+    await parentTurn(session);
+    const [injected] = deliveredFor(session, handle.spawnId);
+
+    expect(injected).toContain("Outcome: incomplete.");
+    expect(injected).toContain("finish the turn within tools.maxIterations");
+  });
+
   it("marks a child that answered nothing instead of injecting a blank line", async () => {
     stubProvider("");
     const session = makeSession();
@@ -1419,7 +1464,13 @@ describe("SessionManager spawn", () => {
     // A child with an empty answer is now a failed turn, not a "done" with no
     // output: the parent is told the child returned nothing to report.
     expect(deliveredFor(session, handle.spawnId)).toEqual([
-      `[spawn ${handle.spawnId} · coder · done]\nStopped: the model returned an empty response`,
+      [
+        `[spawn ${handle.spawnId} · coder · done]`,
+        "Outcome: incomplete.",
+        "Pending: get a non-empty answer from the model.",
+        "Next: Retry the turn; if it persists, check the gateway quota and status.",
+        "Stopped: the model returned an empty response",
+      ].join("\n"),
     ]);
   });
 
@@ -1442,6 +1493,31 @@ describe("SessionManager spawn", () => {
         formatSpawnResult: (handle: SpawnHandle) => string;
       }
     ).formatSpawnResult.bind(session);
+
+  it("prepends an incomplete outcome before the child report", () => {
+    const session = makeSession();
+
+    expect(
+      formatter(session)(
+        handleWith({
+          result: "partial report",
+          outcome: {
+            status: "incomplete",
+            pending: ["finish the turn within tools.maxIterations"],
+            next: "Reply with a smaller scope.",
+          },
+        }),
+      ),
+    ).toBe(
+      [
+        "[spawn spawn-1 · coder · done]",
+        "Outcome: incomplete.",
+        "Pending: finish the turn within tools.maxIterations.",
+        "Next: Reply with a smaller scope.",
+        "partial report",
+      ].join("\n"),
+    );
+  });
 
   it("marks a failed child with its error and no answer section", () => {
     const session = makeSession();

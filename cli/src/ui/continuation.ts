@@ -48,7 +48,9 @@ export interface ContinuationDecision {
 }
 
 // A child counts as work only when it succeeded with something to hand over:
-// a failed child left nothing for the parent to continue.
+// a failed child left nothing for the parent to continue. A "done" child whose
+// outcome is incomplete or toolError still counts: the report names what is
+// left, and that leftover work is exactly what the continuation exists for.
 const leftWork = (handle: SpawnHandle) =>
   handle.status === "done" && Boolean(handle.result?.trim());
 

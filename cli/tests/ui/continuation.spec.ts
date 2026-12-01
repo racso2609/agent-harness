@@ -40,6 +40,21 @@ describe("continuation", () => {
     expect(waiting([handle()])).toEqual({ continue: true, notice: null, discard: false });
   });
 
+  it("continues for a done child that closed with work left", () => {
+    const incomplete = [
+      handle({
+        outcome: {
+          status: "incomplete",
+          pending: ["finish the turn within tools.maxIterations"],
+          next: "Reply with a smaller scope.",
+        },
+      }),
+    ];
+
+    expect(hasPendingWork(incomplete)).toBe(true);
+    expect(waiting(incomplete)).toEqual({ continue: true, notice: null, discard: false });
+  });
+
   it("does not continue for a child that failed", () => {
     // A failed child hands nothing over; the user decides what to do with it.
     const failed = [handle({ status: "error", result: undefined, error: "provider down" })];

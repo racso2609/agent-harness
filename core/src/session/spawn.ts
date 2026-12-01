@@ -1,4 +1,4 @@
-import type { AgentResponse } from "@/types/providers";
+import type { AgentResponse, TurnOutcome } from "@/types/providers";
 
 // Lifecycle of a background child agent. "cancelled" is terminal and is never
 // delivered to the parent turn: the user gave up on that work.
@@ -21,6 +21,10 @@ export interface SpawnHandle {
   finishedAt?: string;
   // Result text once the child succeeds.
   result?: string;
+  // Structured close of the child's turn. A child can be "done" and still have
+  // left work behind (incomplete/toolError), so callers must read this next to
+  // status instead of treating "done" as "nothing pending".
+  outcome?: TurnOutcome;
   // Error message once the child fails.
   error?: string;
   // One-line summary of what the child did, derived at settlement from the
@@ -284,6 +288,7 @@ class SpawnManager {
         signal: job.controller.signal,
       });
       job.result = response.text;
+      job.outcome = response.outcome;
     } catch (err) {
       outcome = "error";
       job.error = err instanceof Error ? err.message : String(err);
@@ -323,7 +328,6 @@ class SpawnManager {
     // A cancellation is not the child's output, so it never goes through
     // summarize(): the fixed literal is the summary, whatever the error says.
     job.summary = status === "cancelled" ? CANCELLED_SUMMARY : summarize(job.result ?? job.error);
-
 
     // The length is recorded here, next to the other derived fields, so a
     // report the parent will only see truncated is described by the settlement
@@ -374,6 +378,7 @@ class SpawnManager {
       startedAt: job.startedAt,
       finishedAt: job.finishedAt,
       result: job.result,
+      outcome: job.outcome,
       error: job.error,
       summary: job.summary,
       durationMs: job.durationMs,

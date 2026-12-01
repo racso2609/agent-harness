@@ -1,6 +1,6 @@
-import fs from "node:fs";
 import path from "node:path";
 import { agentsHome, env, harnessHome, skillsHome } from "@/utils/env";
+import { readJsonWithBackup, writeFileAtomic } from "@/utils/atomicFile";
 import { DEFAULT_AGENT_ID } from "@/agents/defaults";
 import type { McpConfig } from "@/mcp/McpConfig";
 
@@ -337,24 +337,18 @@ class Config {
   }
 
   writeConfig() {
-    const dir = path.dirname(this.configLocation);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(this.configLocation, JSON.stringify(this.config, null, 2), "utf8");
+    writeFileAtomic(this.configLocation, JSON.stringify(this.config, null, 2));
   }
 
   readConfig(): HarnessConfig | null {
-    try {
-      const raw = fs.readFileSync(this.configLocation, "utf8");
-      const parsed = JSON.parse(raw) as HarnessConfig;
+    const parsed = readJsonWithBackup<HarnessConfig>(this.configLocation, "Config");
+    if (!parsed || typeof parsed !== "object") return null;
 
-      parsed.providers ??= {};
-      for (const entry of Object.values(parsed.providers)) {
-        entry.type ??= DEFAULT_PROVIDER_TYPE;
-      }
-      return applyDefaults(parsed);
-    } catch {
-      return null;
+    parsed.providers ??= {};
+    for (const entry of Object.values(parsed.providers)) {
+      entry.type ??= DEFAULT_PROVIDER_TYPE;
     }
+    return applyDefaults(parsed);
   }
 }
 

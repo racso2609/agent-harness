@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { env, harnessHome } from "@/utils/env";
+import { readJsonWithBackup, writeFileAtomic } from "@/utils/atomicFile";
 import { History, TurnOutcome } from "@/types/providers";
 import type { SpawnHandle } from "@/session/spawn";
 import type { SessionUsage } from "@/types/session";
@@ -51,49 +52,43 @@ class SessionStore {
 
   // Persists a session record, overwriting any previous version with same id.
   save(record: SessionRecord) {
-    fs.mkdirSync(this.sessionsLocation, { recursive: true });
-    fs.writeFileSync(
+    writeFileAtomic(
       this.filePath(record.id),
       JSON.stringify({ ...record, version: SESSION_VERSION }, null, 2),
-      "utf8",
     );
   }
 
   // Loads a single session by id, or null when missing/invalid.
   load(id: string): SessionRecord | null {
-    try {
-      const raw = fs.readFileSync(this.filePath(id), "utf8");
-      const record = JSON.parse(raw) as SessionRecord;
+    const record = readJsonWithBackup<SessionRecord>(this.filePath(id), "Session record");
+    if (!record || typeof record !== "object") return null;
 
-      // v1 used the system role for assistant replies; later versions keep
-      // system messages (agent persona, compacted memory) intact.
-      if ((record.version ?? 1) < 2) {
-        record.history = (record.history ?? []).map((message) =>
-          message.role === "system" ? { ...message, role: "assistant" as const } : message,
-        );
-      }
-
-      // v4 added the spawn history. Older records simply have none; normalising
-      // here keeps callers from branching on the version.
-      // The spawn summary and durationMs are optional additions over v4: a record
-      // written before them simply lacks the keys, which is the same shape as a
-      // child that has not settled, so no version bump or migration is needed.
-      // deliveredSpawns is additive in the same way: an older record only
-      // carries the child result inside history, so it reads as "nothing
-      // delivered" and a settled child without a matching system message is
-      // queued again.
-      // resultChars is additive too: it is set only when the child report exceeded
-      // the delivery budget, so its absence reads as "the report fitted". The report
-      // artifact is an idempotent derivative of the persisted result, written under a
-      // path derived from the session id and the spawn id, so a record without its
-      // artifact heals itself on the next delivery and nothing needs migrating.
-      record.spawns ??= [];
-      record.deliveredSpawns ??= [];
-
-      return record;
-    } catch {
-      return null;
+    // v1 used the system role for assistant replies; later versions keep
+    // system messages (agent persona, compacted memory) intact.
+    if ((record.version ?? 1) < 2) {
+      record.history = (record.history ?? []).map((message) =>
+        message.role === "system" ? { ...message, role: "assistant" as const } : message,
+      );
     }
+
+    // v4 added the spawn history. Older records simply have none; normalising
+    // here keeps callers from branching on the version.
+    // The spawn summary and durationMs are optional additions over v4: a record
+    // written before them simply lacks the keys, which is the same shape as a
+    // child that has not settled, so no version bump or migration is needed.
+    // deliveredSpawns is additive in the same way: an older record only
+    // carries the child result inside history, so it reads as "nothing
+    // delivered" and a settled child without a matching system message is
+    // queued again.
+    // resultChars is additive too: it is set only when the child report exceeded
+    // the delivery budget, so its absence reads as "the report fitted". The report
+    // artifact is an idempotent derivative of the persisted result, written under a
+    // path derived from the session id and the spawn id, so a record without its
+    // artifact heals itself on the next delivery and nothing needs migrating.
+    record.spawns ??= [];
+    record.deliveredSpawns ??= [];
+
+    return record;
   }
 
   // Returns all stored sessions, newest activity first.

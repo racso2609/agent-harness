@@ -110,6 +110,27 @@ describe("Config providers", () => {
     expect(config.listProviderDetails()[0].isDefault).toBe(true);
   });
 
+  it("keeps a backup of the previous config and recovers it after corruption", async () => {
+    const config = await loadConfig();
+    config.configureProvider("one", {
+      url: "https://one.example.com",
+      apikey: "k1",
+    });
+    config.writeConfig();
+    config.configureProvider("two", {
+      url: "https://two.example.com",
+      apikey: "k2",
+    });
+    config.writeConfig();
+
+    expect(fs.existsSync(`${configPath()}.bak`)).toBe(true);
+
+    fs.writeFileSync(configPath(), "{not json", "utf8");
+    const recovered = await loadConfig();
+
+    expect(recovered.listProviders()).toEqual(["one"]);
+  });
+
   it("reports unsupported types and missing credentials", async () => {
     const config = await loadConfig();
     config.configureProvider("bad", {

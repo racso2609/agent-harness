@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionRecord, SessionStore } from "../../src/session/SessionStore";
+import { logger } from "../../src/utils/logger";
 
 const dirs: string[] = [];
 
@@ -25,6 +26,7 @@ const baseRecord = (): SessionRecord => ({
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
   dirs.length = 0;
 });
@@ -131,5 +133,67 @@ describe("SessionStore", () => {
     const raw = JSON.parse(fs.readFileSync(path.join(dir, "session-1.json"), "utf8"));
 
     expect(raw.spawns).toBeUndefined();
+  });
+
+  it("keeps the previous record and backup when the temp write fails", () => {
+    const { dir, store } = makeStore();
+    store.save(baseRecord());
+    store.save({ ...baseRecord(), model: "previous" });
+
+    const writeFileSync = fs.writeFileSync;
+    vi.spyOn(fs, "writeFileSync").mockImplementation(((
+      file: fs.PathOrFileDescriptor,
+      data: string | NodeJS.ArrayBufferView,
+    ) => {
+      if (typeof file === "string" && file.endsWith(".tmp")) throw new Error("disk full");
+      return writeFileSync(file, data);
+    }) as typeof fs.writeFileSync);
+
+    expect(() => store.save({ ...baseRecord(), model: "lost" })).toThrow("disk full");
+    expect(store.load("session-1")?.model).toBe("previous");
+    expect(fs.existsSync(path.join(dir, "session-1.json.bak"))).toBe(true);
+    expect(fs.existsSync(path.join(dir, "session-1.json.tmp"))).toBe(false);
+  });
+
+  it("loads the backup and warns when the main record is corrupt", () => {
+    const { dir, store } = makeStore();
+    store.save(baseRecord());
+    store.save({ ...baseRecord(), model: "newer" });
+    fs.writeFileSync(path.join(dir, "session-1.json"), "{not json", "utf8");
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+
+    const loaded = store.load("session-1");
+
+    expect(loaded?.model).toBe("model");
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ path: path.join(dir, "session-1.json") }),
+      "Session record is corrupt; trying backup",
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ backup: path.join(dir, "session-1.json.bak") }),
+      "Session record loaded from backup",
+    );
+  });
+
+  it("does not resurrect a missing record from its backup", () => {
+    const { dir, store } = makeStore();
+    store.save(baseRecord());
+    store.save({ ...baseRecord(), model: "newer" });
+    fs.rmSync(path.join(dir, "session-1.json"));
+
+    expect(store.load("session-1")).toBeNull();
+  });
+
+  it("does not silently drop a corrupt record from list()", () => {
+    const { dir, store } = makeStore();
+    store.save(baseRecord());
+    fs.writeFileSync(path.join(dir, "session-1.json"), "{not json", "utf8");
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+
+    expect(store.list()).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ path: path.join(dir, "session-1.json") }),
+      "Session record is corrupt; trying backup",
+    );
   });
 });

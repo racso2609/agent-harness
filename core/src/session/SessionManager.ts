@@ -128,6 +128,19 @@ const closureText = (headline: string, outcome: TurnOutcome): string => {
   return parts.join(" · ");
 };
 
+// Lines that make a child's own close visible in the delivery message. A child
+// whose status is "done" but whose outcome is incomplete/toolError did not
+// finish cleanly, so the parent must read what is left before trusting the
+// report. A completed outcome adds nothing and keeps the old message shape.
+const turnOutcomeLines = (outcome?: TurnOutcome): string[] => {
+  if (!outcome || outcome.status === "completed") return [];
+
+  const lines = [`Outcome: ${outcome.status}.`];
+  if (outcome.pending.length) lines.push(`Pending: ${outcome.pending.join(", ")}.`);
+  if (outcome.next) lines.push(`Next: ${outcome.next}`);
+  return lines;
+};
+
 const MAX_ITERATIONS_NOTICE = "Stopped: maximum tool iterations reached";
 const FINAL_RESULT_INSTRUCTION =
   "The tools are done. Respond now with the final result using only the tool results already in the conversation. Do not call more tools.";
@@ -921,6 +934,7 @@ class SessionManagerImpl implements SessionManager {
       handle.status === "error"
         ? outcomeText(handle.error, "unknown error")
         : outcomeText(handle.result, "(no output)");
+    const outcomeLines = turnOutcomeLines(handle.outcome);
 
     // A report longer than the budget is not delivered as a silent cut: the
     // whole text goes to an artifact inside the workspace and the message
@@ -929,7 +943,9 @@ class SessionManagerImpl implements SessionManager {
     // report it never saw. Under the budget the message keeps its original
     // shape, byte for byte, and writes nothing.
     if (report.length <= max) {
-      return handle.status === "error" ? `${header} ${report}` : `${header}\n${report}`;
+      if (handle.status === "error") return [`${header} ${report}`, ...outcomeLines].join("\n");
+
+      return [header, ...outcomeLines, report].join("\n");
     }
 
     const body = `${report.slice(0, max)}…`;
@@ -940,7 +956,7 @@ class SessionManagerImpl implements SessionManager {
     const summary = summarize(report);
     const path = this.ensureResultArtifact(handle);
 
-    const lines = [header];
+    const lines = [header, ...outcomeLines];
     if (summary) lines.push(`Resumen: ${summary}`);
 
     if (path) {

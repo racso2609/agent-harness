@@ -53,6 +53,20 @@ describe("SpawnManager", () => {
     expect(settled?.finishedAt).toBeDefined();
   });
 
+  it("keeps the runner's turn outcome on the settled handle", async () => {
+    const outcome = {
+      status: "incomplete" as const,
+      pending: ["finish the turn within tools.maxIterations"],
+      next: "Raise tools.maxIterations.",
+    };
+    const manager = makeManager(async () => ({ text: "partial", outcome }));
+
+    const handle = manager.spawn({ agentId: "coder", sessionId: "s", prompt: "x" });
+    const settled = await manager.wait(handle.spawnId);
+
+    expect(settled).toMatchObject({ status: "done", result: "partial", outcome });
+  });
+
   it("captures runner errors as an error handle", async () => {
     const manager = makeManager(async () => {
       throw new Error("boom");
