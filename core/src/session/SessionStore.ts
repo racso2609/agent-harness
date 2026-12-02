@@ -8,6 +8,33 @@ import type { SessionUsage } from "@/types/session";
 
 const SESSION_VERSION = 4;
 
+export const repairDanglingToolCalls = (history: History[]): History[] => {
+  const toolResults = new Set<string>();
+  for (const message of history) {
+    if (message.role === "tool") toolResults.add(message.toolCallId);
+  }
+
+  const missing: { id: string; name: string }[] = [];
+  for (const message of history) {
+    if (message.role !== "assistant") continue;
+    for (const call of message.toolCalls ?? []) {
+      if (!toolResults.has(call.id)) missing.push({ id: call.id, name: call.name });
+    }
+  }
+
+  if (!missing.length) return history;
+
+  const repaired = [...history];
+  for (const call of missing) {
+    repaired.push({ role: "tool", toolCallId: call.id, content: "tool result missing" });
+  }
+  repaired.push({
+    role: "system",
+    content: `tool result missing: ${missing.map((call) => `${call.id} (${call.name})`).join(", ")}`,
+  });
+  return repaired;
+};
+
 export interface SessionRecord {
   version?: number;
   id: string;
@@ -87,6 +114,7 @@ class SessionStore {
     // artifact heals itself on the next delivery and nothing needs migrating.
     record.spawns ??= [];
     record.deliveredSpawns ??= [];
+    record.history = repairDanglingToolCalls(record.history ?? []);
 
     return record;
   }

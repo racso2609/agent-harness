@@ -61,7 +61,7 @@ import {
   DEFAULT_COMPACT_THRESHOLD,
   estimateHistoryTokens,
 } from "./history";
-import { SessionRecord, SessionStore } from "./SessionStore";
+import { repairDanglingToolCalls, SessionRecord, SessionStore } from "./SessionStore";
 import {
   childResultBudget,
   outcomeText,
@@ -1123,16 +1123,42 @@ class SessionManagerImpl implements SessionManager {
 
     const action = await this.classifyAction(prompt, options.signal);
 
-    const response =
-      action === "imageGeneration"
-        ? await this.runImageTurn(prompt, options)
-        : await this.runAgentLoop(prompt, onEvent, options);
+    let response: AgentResponse;
+    try {
+      response =
+        action === "imageGeneration"
+          ? await this.runImageTurn(prompt, options)
+          : await this.runAgentLoop(prompt, onEvent, options);
+    } catch (err) {
+      this.recordFailedTurn(err);
+      this.save();
+      try {
+        await this.maybeAutoCompact();
+      } catch (compactErr) {
+        logger.warn({ err: compactErr }, "Auto-compact after failed turn failed");
+      }
+      throw err;
+    }
 
     this.recordUsage(response);
     this.lastOutcome = response.outcome;
     this.save();
     await this.maybeAutoCompact();
     return response;
+  }
+
+  protected recordFailedTurn(err: unknown) {
+    this.history = repairDanglingToolCalls(this.history);
+    const reason = err instanceof Error ? err.message : String(err);
+    this.lastOutcome = {
+      status: "incomplete",
+      pending: [reason],
+      next: "Retry the turn or inspect the saved session history.",
+    };
+    this.history.push({
+      role: "system",
+      content: `[turn failed] ${reason}`,
+    });
   }
 
   // ReAct loop: LLM -> tool calls -> tool results -> repeat, capped by
@@ -1153,6 +1179,7 @@ class SessionManagerImpl implements SessionManager {
     const specs = toolsConfig?.enabled === false ? [] : this.tools.specs();
 
     this.history.push(this.userMessage(prompt, options));
+    this.save();
 
     const usage: TokenUsage = {
       promptTokens: 0,
@@ -1173,6 +1200,7 @@ class SessionManagerImpl implements SessionManager {
       // request, whatever loop it is in.
       if (options.signal?.aborted) throw options.signal.reason;
 
+      this.save();
       const result = await provider.chat(this.history, {
         tools: specs,
         onEvent,
@@ -1233,6 +1261,7 @@ class SessionManagerImpl implements SessionManager {
         if (options.signal?.aborted) throw options.signal.reason;
 
         this.history.push(this.userMessage(TRUNCATION_INSTRUCTION, { unprompted: true }));
+        this.save();
         const continued = await provider.chat(this.history, {
           tools: [],
           onEvent,
@@ -1247,11 +1276,13 @@ class SessionManagerImpl implements SessionManager {
           ? continued.turn.text
           : closureText(TRUNCATED_TURN_NOTICE, outcome);
         this.appendAssistant(text, []);
+        this.save();
 
         return { text, usage, costUsd, outcome };
       }
 
       this.appendAssistant(result.turn.text, toolCalls);
+      this.save();
 
       if (result.turn.finishReason !== "toolCalls" || toolCalls.length === 0) {
         // An error the model could not resolve after its one retry is a real
@@ -1303,6 +1334,7 @@ class SessionManagerImpl implements SessionManager {
           toolCallId: call.id,
           content,
         });
+        this.save();
       }
 
       // One explicit retry per failed tool, independent of maxIterations. The
@@ -1313,6 +1345,7 @@ class SessionManagerImpl implements SessionManager {
             unprompted: true,
           }),
         );
+        this.save();
       }
     }
 
@@ -1327,6 +1360,7 @@ class SessionManagerImpl implements SessionManager {
 
     if (options.signal?.aborted) throw options.signal.reason;
     this.history.push(this.userMessage(FINAL_RESULT_INSTRUCTION, { unprompted: true }));
+    this.save();
 
     try {
       const final = await provider.chat(this.history, {
@@ -1346,6 +1380,7 @@ class SessionManagerImpl implements SessionManager {
     }
 
     this.appendAssistant(finalText, []);
+    this.save();
 
     return { text: finalText, usage, costUsd, outcome };
   }
@@ -1426,6 +1461,7 @@ class SessionManagerImpl implements SessionManager {
     if (!provider) throw new Error("Session not initialized");
 
     this.history.push(this.userMessage(prompt, options));
+    this.save();
 
     return provider.generateImage(prompt);
   }

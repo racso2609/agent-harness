@@ -147,6 +147,37 @@ describe("SessionManager status", () => {
     ]);
   });
 
+  it("auto-compacts when a turn fails at the configured threshold", async () => {
+    const session = new SessionManager(
+      makeConfig({ autoCompact: true, autoCompactThreshold: 80, compactThreshold: 2 }),
+      store,
+    );
+    session.provider = provider;
+    session.providerName = "openai";
+    session.model = "model";
+    session.history = [
+      { role: "user", content: "u1" },
+      { role: "user", content: "u2" },
+      { role: "user", content: "u3" },
+      { role: "user", content: "u4" },
+      { role: "user", content: "u5" },
+      { role: "user", content: "u6" },
+    ];
+    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
+    vi.spyOn(provider, "resetContextUsage");
+    provider.chat = vi.fn().mockRejectedValue(new Error("gateway exploded"));
+
+    await expect(session.ask("hello")).rejects.toThrow("gateway exploded");
+
+    expect(
+      session.history.some(
+        (message) =>
+          message.role === "system" && message.content.startsWith("[Memoria previa compactada]"),
+      ),
+    ).toBe(true);
+    expect(provider.resetContextUsage).toHaveBeenCalled();
+  });
+
   it("does not auto-compact below the configured threshold", async () => {
     const session = new SessionManager(
       makeConfig({ autoCompact: true, autoCompactThreshold: 95, compactThreshold: 2 }),
@@ -531,6 +562,92 @@ describe("SessionManager agent loop", () => {
     // The tool ran and its result was fed back; what never happened is the
     // second request and the final answer that would have closed the turn.
     expect(session.conversation()).toEqual([{ role: "user", content: "run abort" }]);
+  });
+
+  it("persists the partial turn when the provider fails on a later iteration", async () => {
+    const session = makeSession();
+    const reason = new Error("provider exploded");
+
+    session.tools.register({
+      name: "echo",
+      description: "Echo a value",
+      parameters: { type: "object" },
+      execute: async () => ({ output: "tool output" }),
+    });
+    provider.chat = vi
+      .fn()
+      .mockResolvedValueOnce({
+        turn: {
+          text: "",
+          toolCalls: [{ id: "call_1", name: "echo", args: {} }],
+          finishReason: "toolCalls",
+        },
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      })
+      .mockRejectedValueOnce(reason);
+
+    await expect(session.ask("run echo")).rejects.toBe(reason);
+
+    const saved = vi.mocked(store.save).mock.calls.at(-1)?.[0];
+    expect(saved?.history).toEqual([
+      { role: "user", content: "run echo" },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [{ id: "call_1", name: "echo", args: {} }],
+      },
+      { role: "tool", toolCallId: "call_1", content: "tool output" },
+      { role: "system", content: "[turn failed] provider exploded" },
+    ]);
+    expect(saved?.lastOutcome).toMatchObject({
+      status: "incomplete",
+      pending: ["provider exploded"],
+    });
+  });
+
+  it("persists an aborted tool result and the failure event", async () => {
+    const session = makeSession();
+    const controller = new AbortController();
+    const reason = new Error("Turn interrupted by SIGINT");
+
+    session.tools.register({
+      name: "abort",
+      description: "Aborts the tool call",
+      parameters: { type: "object" },
+      execute: async () => {
+        controller.abort(reason);
+        throw reason;
+      },
+    });
+    provider.chat = vi.fn().mockResolvedValueOnce({
+      turn: {
+        text: "",
+        toolCalls: [{ id: "call_1", name: "abort", args: {} }],
+        finishReason: "toolCalls",
+      },
+    });
+
+    await expect(session.ask("run abort", undefined, { signal: controller.signal })).rejects.toBe(
+      reason,
+    );
+
+    const saved = vi.mocked(store.save).mock.calls.at(-1)?.[0];
+    expect(saved?.history).toEqual([
+      { role: "user", content: "run abort" },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [{ id: "call_1", name: "abort", args: {} }],
+      },
+      { role: "tool", toolCallId: "call_1", content: "[tool error] Turn interrupted by SIGINT" },
+      {
+        role: "user",
+        content:
+          "The following tools failed; retry them or explain precisely what could not be done: abort",
+        unprompted: true,
+      },
+      { role: "system", content: "[turn failed] Turn interrupted by SIGINT" },
+    ]);
   });
 
   it("does not retry an empty turn that was aborted", async () => {

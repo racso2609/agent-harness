@@ -53,6 +53,32 @@ describe("SessionStore", () => {
     ]);
   });
 
+  it("closes dangling tool calls on load", () => {
+    const { store } = makeStore();
+    store.save({
+      ...baseRecord(),
+      history: [
+        { role: "user", content: "do it" },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [{ id: "call_1", name: "echo", args: {} }],
+        },
+      ],
+    });
+
+    expect(store.load("session-1")?.history).toEqual([
+      { role: "user", content: "do it" },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [{ id: "call_1", name: "echo", args: {} }],
+      },
+      { role: "tool", toolCallId: "call_1", content: "tool result missing" },
+      { role: "system", content: "tool result missing: call_1 (echo)" },
+    ]);
+  });
+
   it("preserves system messages for current-version sessions", () => {
     const { store } = makeStore();
     store.save({
