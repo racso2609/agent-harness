@@ -9,7 +9,7 @@ del TODO todavía: cuando se decida ejecutarlas, el cuerpo se mueve al TODO del 
 que corresponda y el cierre al journal.
 
 Estado: `abierto` salvo 01/02/03 (`96cede6`), 05/06 (`09ddff6`), 09/18 (`e6d4f2c`),
-11 (`553f3c6`). Cuerpos en [`docs/journal/`](../journal/README.md).
+11 (`553f3c6`), 14 (`4c575bd`). Cuerpos en [`docs/journal/`](../journal/README.md).
 Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` = SDK,
 `cli` = cliente de terminal, `both` = contrato compartido.
 
@@ -28,7 +28,7 @@ Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` =
 | 11  | [Provider sin timeout de petición ni de stream](11-provider-sin-timeout.md)                  | core | P1        | `basic.ts:61`                 |
 | 12  | [MCP: timeout fijo y sin reintento](12-mcp-timeout-sin-retry.md)                             | core | P2        | `McpManager.ts:429`           |
 | 13  | [Compactación pierde el contexto antiguo](13-compactacion-pierde-contexto.md)                | core | P1        | `history.ts:81`               |
-| 14  | [`ask()` solo persiste al terminar](14-ask-guarda-solo-al-final.md)                          | core | P1        | `SessionManager.ts:1059`      |
+| 14  | [`ask()` solo persiste al terminar](14-ask-guarda-solo-al-final.md)                          | core | P1        | `SessionManager.ts:1179`      |
 | 15  | [Normalizador borra tool calls malformados](15-normalizador-markup-borra-intencion.md)       | core | P1        | `normalizeToolMarkup.ts:88`   |
 | 16  | [Errores de tool disfrazados de respuesta](16-errores-tool-disfrazados.md)                   | core | P2        | `ToolRegistry.ts:66`          |
 | 17  | [Agente inexistente cae al `default`](17-agente-desconocido-cae-default.md)                  | core | P2        | `SessionManager.ts:1707`      |
