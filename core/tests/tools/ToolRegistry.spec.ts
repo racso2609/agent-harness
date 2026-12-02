@@ -109,4 +109,24 @@ describe("ToolRegistry", () => {
 
     expect(result.output).toBe(`${"x".repeat(10)}\n[output truncated]`);
   });
+
+  it("keeps the log path when truncating", async () => {
+    const registry = new ToolRegistry(
+      [
+        makeTool({
+          execute: async () => ({ output: "x".repeat(100), logPath: "/tmp/full.log" }),
+        }),
+      ],
+      { maxOutputBytes: 10 },
+    );
+
+    const result = await registry.execute(ctx, {
+      id: "call_1",
+      name: "echo",
+      args: {},
+    });
+
+    expect(result.output).toBe(`${"x".repeat(10)}\n[output truncated]\nFull log: /tmp/full.log`);
+    expect(result.logPath).toBe("/tmp/full.log");
+  });
 });

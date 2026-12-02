@@ -1,6 +1,21 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { ShellTool } from "../../src/tools/shell";
 import type { ApprovalDecision, ToolContext } from "../../src/tools/Tool";
+
+const dirs: string[] = [];
+
+const makeWorkspace = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "harness-shell-"));
+  dirs.push(dir);
+  return dir;
+};
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
 
 const makeContext = (
   decision: ApprovalDecision = "allow",
@@ -44,6 +59,55 @@ describe("ShellTool", () => {
     await expect(tool.execute(makeContext(), {})).rejects.toThrow(
       "shell expects a non-empty 'command' string",
     );
+  });
+});
+
+describe("ShellTool limits", () => {
+  it("keeps the tail of the output and writes the full log", async () => {
+    const cwd = makeWorkspace();
+    const tool = new ShellTool({ maxOutputBytes: 1024 });
+
+    const result = await tool.execute(
+      { ...makeContext(), cwd },
+      { command: `node -e "process.stdout.write('a'.repeat(65536) + 'TAIL')"` },
+    );
+
+    expect(result.isError).toBe(false);
+    expect(result.output).toContain("TAIL");
+    expect(result.output).toContain("[output truncated]");
+    expect(result.logPath).toEqual(expect.any(String));
+    const log = fs.readFileSync(result.logPath!, "utf8");
+    expect(log).toHaveLength(65_540);
+    expect(log.endsWith("TAIL")).toBe(true);
+  });
+
+  it("reports an explicit abort as cancelled, not timed out", async () => {
+    const cwd = makeWorkspace();
+    const tool = new ShellTool({ timeoutMs: 5_000, killGraceMs: 20 });
+    const controller = new AbortController();
+
+    const pending = tool.execute(
+      { ...makeContext(), cwd, signal: controller.signal },
+      { command: "sleep 5" },
+    );
+    setTimeout(() => controller.abort(), 30);
+    const result = await pending;
+
+    expect(result.reason).toBe("cancelled");
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain("Command cancelled");
+    expect(result.output).not.toContain("Command timed out");
+  });
+
+  it("reports a timeout with its own reason", async () => {
+    const cwd = makeWorkspace();
+    const tool = new ShellTool({ timeoutMs: 50, killGraceMs: 20 });
+
+    const result = await tool.execute({ ...makeContext(), cwd }, { command: "sleep 5" });
+
+    expect(result.reason).toBe("timeout");
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain("Command timed out after 50ms");
   });
 });
 

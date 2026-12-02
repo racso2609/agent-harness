@@ -83,6 +83,8 @@ export type ToolCall = {
 export type ToolResult = {
   output: string;
   isError?: boolean;
+  reason?: "cancelled" | "timeout" | "exit";
+  logPath?: string;
 };
 
 export type FinishReason = "stop" | "toolCalls" | "length" | "contentFilter" | "other";

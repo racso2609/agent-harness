@@ -110,6 +110,7 @@ export const createToolRegistry = (
     new ShellTool({
       timeoutMs: tools?.shell?.timeoutMs,
       maxOutputBytes: tools?.shell?.maxOutputBytes,
+      killGraceMs: tools?.shell?.killGraceMs,
     }),
     new ReadFileTool(),
     new WriteFileTool({ deny: tools?.writeDeny }),

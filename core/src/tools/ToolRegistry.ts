@@ -142,8 +142,9 @@ class ToolRegistry {
     const sliced = Buffer.from(result.output, "utf8")
       .subarray(0, this.maxOutputBytes)
       .toString("utf8");
+    const log = result.logPath ? `\nFull log: ${result.logPath}` : "";
 
-    return { ...result, output: `${sliced}\n[output truncated]` };
+    return { ...result, output: `${sliced}\n[output truncated]${log}` };
   }
 }
 

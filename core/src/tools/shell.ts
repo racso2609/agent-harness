@@ -1,10 +1,17 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import nodePath from "node:path";
+import { killProcessTree, KILL_GRACE_MS } from "@/mcp/killTree";
+import { HARNESS_DIR_NAME } from "./paths";
 import { classifyCommand, isDeniedCommand } from "./shellPolicy";
 import type { Tool, ToolContext, ToolResult } from "./Tool";
 
 interface ShellOptions {
   timeoutMs?: number;
   maxOutputBytes?: number;
+  // Grace period between SIGTERM and SIGKILL.
+  killGraceMs?: number;
   // Minimum gap between live output chunks. 0 disables throttling.
   outputThrottleMs?: number;
 }
@@ -59,11 +66,13 @@ class ShellTool implements Tool {
 
   protected timeoutMs: number;
   protected maxOutputBytes: number;
+  protected killGraceMs: number;
   protected outputThrottleMs: number;
 
   constructor(options: ShellOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? 30_000;
-    this.maxOutputBytes = options.maxOutputBytes ?? 32_768;
+    this.maxOutputBytes = Math.max(1, options.maxOutputBytes ?? 32_768);
+    this.killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
     this.outputThrottleMs = options.outputThrottleMs ?? 100;
   }
 
@@ -95,6 +104,18 @@ class ShellTool implements Tool {
 
   protected run(ctx: ToolContext, command: string): Promise<ToolResult> {
     return new Promise((resolve) => {
+      const logPath = this.logPath(ctx, randomUUID());
+      let logStream: fs.WriteStream | undefined;
+      try {
+        fs.mkdirSync(nodePath.dirname(logPath), { recursive: true });
+        logStream = fs.createWriteStream(logPath, { flags: "w" });
+        logStream.on("error", () => {
+          logStream = undefined;
+        });
+      } catch {
+        logStream = undefined;
+      }
+
       const child = spawn(resolveShell(), ["-lc", command], {
         cwd: ctx.cwd,
         env: safeEnv(),
@@ -108,7 +129,9 @@ class ShellTool implements Tool {
       let stderr = "";
       let truncated = false;
       let timedOut = false;
+      let cancelled = false;
       let settled = false;
+      let killStarted = false;
 
       // Live stream to the UI. Chunks are coalesced per window so a chatty
       // command does not flood the renderer; the final result still carries the
@@ -138,33 +161,36 @@ class ShellTool implements Tool {
         ctx.onOutput(payload);
       };
 
+      const writeLog = (chunk: string) => {
+        logStream?.write(chunk);
+      };
+
       const append = (current: string, chunk: string) => {
-        if (current.length >= this.maxOutputBytes) {
+        if (!chunk) return current;
+
+        if (chunk.length >= this.maxOutputBytes) {
           truncated = true;
-          return current;
+          return chunk.slice(chunk.length - this.maxOutputBytes);
         }
 
-        const room = this.maxOutputBytes - current.length;
-        if (chunk.length > room) {
+        const combined = current + chunk;
+        if (combined.length > this.maxOutputBytes) {
           truncated = true;
-          return current + chunk.slice(0, room);
+          return combined.slice(combined.length - this.maxOutputBytes);
         }
 
-        return current + chunk;
+        return combined;
       };
 
       const kill = () => {
-        if (!child.pid) return;
+        if (!child.pid || killStarted) return;
 
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          child.kill("SIGKILL");
-        }
+        killStarted = true;
+        void killProcessTree(child.pid, undefined, this.killGraceMs);
       };
 
       const onAbort = () => {
-        timedOut = true;
+        cancelled = true;
         kill();
       };
 
@@ -174,6 +200,7 @@ class ShellTool implements Tool {
       }, this.timeoutMs);
 
       ctx.signal?.addEventListener("abort", onAbort);
+      if (ctx.signal?.aborted) onAbort();
 
       const finish = (result: ToolResult) => {
         flushOutput();
@@ -181,17 +208,35 @@ class ShellTool implements Tool {
         settled = true;
         clearTimeout(timer);
         ctx.signal?.removeEventListener("abort", onAbort);
-        resolve(result);
+
+        const finalResult = logStream ? { ...result, logPath } : result;
+        let done = false;
+        const settle = () => {
+          if (done) return;
+          done = true;
+          resolve(finalResult);
+        };
+
+        if (logStream) {
+          logStream.once("error", settle);
+          logStream.end(settle);
+        } else {
+          settle();
+        }
       };
 
       child.stdout?.on("data", (chunk: Buffer) => {
-        stdout = append(stdout, chunk.toString("utf8"));
-        emitOutput(chunk.toString("utf8"));
+        const text = chunk.toString("utf8");
+        stdout = append(stdout, text);
+        writeLog(text);
+        emitOutput(text);
       });
 
       child.stderr?.on("data", (chunk: Buffer) => {
-        stderr = append(stderr, chunk.toString("utf8"));
-        emitOutput(chunk.toString("utf8"));
+        const text = chunk.toString("utf8");
+        stderr = append(stderr, text);
+        writeLog(text);
+        emitOutput(text);
       });
 
       child.on("error", (err) => {
@@ -199,23 +244,35 @@ class ShellTool implements Tool {
       });
 
       child.on("close", (code, signal) => {
+        const reason = timedOut ? "timeout" : cancelled ? "cancelled" : "exit";
         const parts: string[] = [];
 
-        if (timedOut) {
+        if (reason === "timeout") {
           parts.push(`Command timed out after ${this.timeoutMs}ms`);
+        } else if (reason === "cancelled") {
+          parts.push("Command cancelled");
         }
 
         parts.push(`exitCode: ${code ?? "null"}${signal ? ` (signal ${signal})` : ""}`);
         if (stdout) parts.push(`stdout:\n${stdout}`);
         if (stderr) parts.push(`stderr:\n${stderr}`);
-        if (truncated) parts.push("[output truncated]");
+        if (truncated) {
+          parts.push("[output truncated]");
+          if (logStream) parts.push(`Full log: ${logPath}`);
+        }
 
         finish({
           output: parts.join("\n"),
-          isError: timedOut || (code ?? 1) !== 0,
+          isError: reason !== "exit" || (code ?? 1) !== 0,
+          reason,
         });
       });
     });
+  }
+
+  protected logPath(ctx: ToolContext, id: string): string {
+    const session = ctx.sessionId.replace(/[^A-Za-z0-9._-]/g, "_") || "session";
+    return nodePath.join(ctx.cwd, HARNESS_DIR_NAME, "artifacts", session, `shell-${id}.log`);
   }
 }
 

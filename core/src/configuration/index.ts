@@ -2,6 +2,7 @@ import path from "node:path";
 import { agentsHome, env, harnessHome, skillsHome } from "@/utils/env";
 import { readJsonWithBackup, writeFileAtomic } from "@/utils/atomicFile";
 import { DEFAULT_AGENT_ID } from "@/agents/defaults";
+import { KILL_GRACE_MS } from "@/mcp/killTree";
 import type { McpConfig } from "@/mcp/McpConfig";
 
 interface ProviderConfig {
@@ -28,6 +29,7 @@ interface ProviderDetail extends ProviderConfig {
 interface ShellToolsConfig {
   timeoutMs?: number;
   maxOutputBytes?: number;
+  killGraceMs?: number;
 }
 
 interface ToolsConfig {
@@ -176,6 +178,7 @@ const applyDefaults = (config: HarnessConfig): HarnessConfig => {
   config.tools.shell ??= {};
   config.tools.shell.timeoutMs ??= 30_000;
   config.tools.shell.maxOutputBytes ??= 32_768;
+  config.tools.shell.killGraceMs ??= KILL_GRACE_MS;
   config.agents ??= {};
   config.agents.dir ??= agentsHome();
   config.agents.default ??= DEFAULT_AGENT_ID;
