@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   CANCELLED_SUMMARY,
@@ -294,9 +297,35 @@ describe("SpawnManager", () => {
 
     // The child already settled, so a cancel arriving afterwards is rejected
     // instead of rewriting the outcome.
-    expect(settled?.status).toBe("error");
+    expect(settled?.status).toBe("timedOut");
     expect(manager.cancel(handle.spawnId)).toBe(false);
-    expect(events).toEqual(["error"]);
+    expect(events).toEqual(["timedOut"]);
+  });
+
+  it("keeps the timeout distinct and carries the child log path", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "spawn-log-"));
+    const logPath = path.join(dir, "spawn.log");
+    fs.writeFileSync(logPath, "child events\n");
+
+    const manager = makeManager(
+      async ({ signal, logPath: childLog }) => {
+        expect(childLog).toBe(logPath);
+        return new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason)),
+        );
+      },
+      { timeoutMs: 5, logPathFactory: () => logPath },
+    );
+
+    const handle = manager.spawn({ agentId: "a", sessionId: "s", prompt: "x" });
+    const settled = await manager.wait(handle.spawnId);
+
+    expect(settled).toMatchObject({
+      status: "timedOut",
+      logPath,
+    });
+    expect(settled?.error).toContain(logPath);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   it("settles a child cancelled while queued without arming its timeout budget", async () => {

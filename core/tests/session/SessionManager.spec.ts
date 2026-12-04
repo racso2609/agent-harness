@@ -1509,6 +1509,82 @@ describe("SessionManager spawn", () => {
     );
   });
 
+  it("keeps the tool calls and partial history of a timed out child", async () => {
+    stubProvider("ignored");
+    const chat = vi.mocked(OpenAiProvider.prototype.chat);
+    chat.mockReset();
+    let calls = 0;
+    chat.mockImplementation(async (_history, options) => {
+      if (options?.signal?.aborted) throw options.signal.reason;
+      if (!options?.tools?.length) return stopTurn("textGeneration");
+      if (calls < 2) {
+        calls += 1;
+        const id = `call_${calls}`;
+        options?.onEvent?.({ type: "toolCallEnd", id, name: "listDir" });
+        return {
+          turn: {
+            text: "",
+            toolCalls: [{ id, name: "listDir", args: { path: "." } }],
+            finishReason: "toolCalls" as const,
+          },
+        };
+      }
+
+      return new Promise((_, reject) =>
+        options?.signal?.addEventListener("abort", () => reject(options.signal?.reason)),
+      );
+    });
+
+    const workspace = mkdtempSync(join(tmpdir(), "harness-child-log-"));
+    const saved: unknown[] = [];
+    const session = makeSession(
+      {
+        sessions: { childTimeoutMs: 120 },
+        tools: { workspace, approval: "auto" },
+      },
+      saved,
+    );
+
+    const handle = session.spawn("coder", "do the thing");
+    const settled = await session.waitSpawn(handle.spawnId);
+
+    expect(settled?.status).toBe("timedOut");
+    expect(settled?.logPath).toBeTruthy();
+    expect(settled?.error).toContain(settled!.logPath!);
+    expect(settled?.error).toContain("listDir");
+    const log = readFileSync(settled!.logPath!, "utf8");
+    expect(log).toContain("call_1");
+    expect(log).toContain("call_2");
+    expect(log).toContain("listDir");
+
+    const childRecord = [...saved]
+      .reverse()
+      .find(
+        (record) =>
+          (record as { parentId?: string }).parentId === session.sessionId &&
+          Array.isArray((record as { history?: unknown[] }).history),
+      ) as { history: Array<{ role: string }> } | undefined;
+    expect(childRecord?.history.some((message) => message.role === "tool")).toBe(true);
+
+    const parentRecord = [...saved]
+      .reverse()
+      .find((record) => (record as { id?: string }).id === session.sessionId);
+    const resumed = makeSession({}, saved);
+    resumed.store.load = vi.fn(() =>
+      JSON.parse(JSON.stringify(parentRecord)),
+    ) as unknown as typeof resumed.store.load;
+    await expect(resumed.load(session.sessionId)).resolves.toBe(true);
+    expect(resumed.childHistory()[0].logPath).toBe(settled?.logPath);
+    expect(existsSync(resumed.childHistory()[0].logPath!)).toBe(true);
+
+    await parentTurn(session);
+    const [injected] = deliveredFor(session, handle.spawnId);
+    expect(injected).toContain(`[spawn ${handle.spawnId} · coder · timedOut]`);
+    expect(injected).toContain(settled!.logPath!);
+
+    rmSync(workspace, { recursive: true, force: true });
+  });
+
   // The final message of a child is the answer to the parent: it is the only
   // thing that crosses the session boundary. These cases pin the contract so
   // it cannot regress into a blank system message.
@@ -1761,11 +1837,15 @@ describe("SessionManager spawn", () => {
       prompt: "do the thing",
       status: "running",
       startedAt: expect.any(String),
+      logPath: expect.any(String),
     });
     expect(Number.isNaN(Date.parse(child!.startedAt))).toBe(false);
     // Both derived fields arrive with the settlement, never before it.
     expect(child!.summary).toBeUndefined();
     expect(child!.durationMs).toBeUndefined();
+
+    session.cancelSpawn(child!.spawnId);
+    await session.waitSpawn(child!.spawnId);
   });
 
   it("measures the duration and summarizes the answer once the child settles", async () => {

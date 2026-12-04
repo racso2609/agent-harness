@@ -68,6 +68,12 @@ describe("formatSpawnOutcome", () => {
     );
   });
 
+  it("reports a timed out child with its error", () => {
+    expect(formatSpawnOutcome(handle({ status: "timedOut", error: "Spawn timed out" }))).toBe(
+      "spawn spawn-1 timedOut (coder): Spawn timed out",
+    );
+  });
+
   it("falls back to unknown error when the child failed silently", () => {
     expect(formatSpawnOutcome(handle({ status: "error" }))).toBe(
       "spawn spawn-1 error (coder): unknown error",

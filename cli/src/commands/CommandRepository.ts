@@ -487,7 +487,8 @@ const formatSpawnList = (spawns: SpawnHandle[]) => {
   return spawns
     .map((spawn) => {
       const label = spawn.status.toUpperCase();
-      const detail = spawn.status === "error" ? spawn.error : spawn.result;
+      const failed = spawn.status === "error" || spawn.status === "timedOut";
+      const detail = failed ? spawn.error : spawn.result;
       const suffix = detail ? ` — ${truncate(detail)}` : "";
       return `[${label}] ${spawn.spawnId} (${spawn.agentId})${suffix}`;
     })
@@ -513,7 +514,7 @@ const stopSpawn = (context: CommandContext, spawnId: string) => {
 };
 
 const formatSpawnResult = (spawn: SpawnHandle) => {
-  if (spawn.status === "error") {
+  if (spawn.status === "error" || spawn.status === "timedOut") {
     return `${spawn.spawnId} failed: ${spawn.error ?? "unknown error"}`;
   }
   return `${spawn.spawnId} ${spawn.status}:\n${spawn.result ?? "(no output)"}`;

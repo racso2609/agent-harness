@@ -71,14 +71,15 @@ export const spawnArtifactsDir = (workspace: string, sessionId: string): string 
 // while separators and every other special character are rejected.
 const ID_PATTERN = /^(?=.*[A-Za-z0-9_-])[A-Za-z0-9._-]+$/;
 
-// Absolute path of one child's report artifact. The ids come from the session
+// Absolute path of one child's artifact. The ids come from the session
 // manager and end up as path segments, so they are only accepted when they
 // match ID_PATTERN, which rules out a separator and the bare "." / ".." names
 // that would place the artifact outside the session directory.
-export const spawnArtifactPath = (
+const spawnArtifactFilePath = (
   workspace: string,
   sessionId: string,
   spawnId: string,
+  extension: string,
 ): string => {
   for (const id of [sessionId, spawnId]) {
     if (!ID_PATTERN.test(id)) {
@@ -86,8 +87,16 @@ export const spawnArtifactPath = (
     }
   }
 
-  return path.join(spawnArtifactsDir(workspace, sessionId), `${spawnId}.md`);
+  return path.join(spawnArtifactsDir(workspace, sessionId), `${spawnId}${extension}`);
 };
+
+// Absolute path of one child's final report artifact.
+export const spawnArtifactPath = (workspace: string, sessionId: string, spawnId: string): string =>
+  spawnArtifactFilePath(workspace, sessionId, spawnId, ".md");
+
+// Absolute path of one child's incremental event log.
+export const spawnLogPath = (workspace: string, sessionId: string, spawnId: string): string =>
+  spawnArtifactFilePath(workspace, sessionId, spawnId, ".log");
 
 // Resolves symlinks in the EXISTING part of target and appends the components
 // that do not exist yet, without ever re-anchoring them inside the root. Unlike

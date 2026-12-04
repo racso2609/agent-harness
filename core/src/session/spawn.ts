@@ -1,8 +1,10 @@
 import type { AgentResponse, TurnOutcome } from "@/types/providers";
 
 // Lifecycle of a background child agent. "cancelled" is terminal and is never
-// delivered to the parent turn: the user gave up on that work.
-export type SpawnStatus = "running" | "done" | "error" | "cancelled";
+// delivered to the parent turn: the user gave up on that work. "timedOut" is a
+// failure the parent can retry with a larger budget, so it stays distinct from
+// an ordinary "error".
+export type SpawnStatus = "running" | "done" | "error" | "timedOut" | "cancelled";
 
 // Snapshot of a child job, safe to hand to the UI or serialize.
 export interface SpawnHandle {
@@ -27,6 +29,9 @@ export interface SpawnHandle {
   outcome?: TurnOutcome;
   // Error message once the child fails.
   error?: string;
+  // Incremental event log of the child. Written from launch, so a timeout or
+  // cancellation still leaves the tool calls and partial findings behind.
+  logPath?: string;
   // One-line summary of what the child did, derived at settlement from the
   // result (success) or the error message (failure). Undefined when the child
   // produced nothing summarisable.
@@ -60,6 +65,7 @@ export type SpawnRunner = (options: {
   prompt: string;
   context?: string;
   signal: AbortSignal;
+  logPath?: string;
 }) => Promise<AgentResponse>;
 
 export interface SpawnManagerOptions {
@@ -72,6 +78,9 @@ export interface SpawnManagerOptions {
   // this is recorded as resultChars, so a consumer knows the parent will only
   // see it truncated. Omitted means "never mark a report as truncated".
   resultMaxChars?: number;
+  // Resolves the incremental event log of a child. Returning undefined keeps
+  // the child running without a log, the same as a write failure.
+  logPathFactory?: (sessionId: string, spawnId: string) => string | undefined;
   // Session id provider; defaults to crypto.randomUUID.
   idFactory?: () => string;
 }
@@ -159,6 +168,7 @@ class SpawnManager {
   protected maxChildren: number;
   protected timeoutMs: number;
   protected resultMaxChars: number | undefined;
+  protected logPathFactory?: (sessionId: string, spawnId: string) => string | undefined;
   protected idFactory: () => string;
   // Reactive subscribers notified on started/settled transitions.
   protected listeners = new Set<SpawnEventListener>();
@@ -168,6 +178,7 @@ class SpawnManager {
     this.maxChildren = Math.max(1, options.maxChildren ?? DEFAULT_MAX_CHILDREN);
     this.timeoutMs = options.timeoutMs ?? 0;
     this.resultMaxChars = options.resultMaxChars;
+    this.logPathFactory = options.logPathFactory;
     this.idFactory = options.idFactory ?? (() => crypto.randomUUID());
   }
 
@@ -186,6 +197,13 @@ class SpawnManager {
     context?: string;
   }): SpawnHandle {
     const spawnId = `spawn-${this.idFactory()}`;
+    let logPath: string | undefined;
+    try {
+      logPath = this.logPathFactory?.(input.sessionId, spawnId);
+    } catch {
+      logPath = undefined;
+    }
+
     const job: SpawnJob = {
       spawnId,
       sessionId: input.sessionId,
@@ -193,6 +211,7 @@ class SpawnManager {
       prompt: input.prompt,
       status: "running",
       startedAt: new Date().toISOString(),
+      logPath,
       controller: new AbortController(),
       promise: Promise.resolve(),
       terminal: false,
@@ -286,6 +305,7 @@ class SpawnManager {
         prompt: job.prompt,
         context,
         signal: job.controller.signal,
+        logPath: job.logPath,
       });
       job.result = response.text;
       job.outcome = response.outcome;
@@ -302,9 +322,11 @@ class SpawnManager {
       const status =
         reason instanceof SpawnCancelledError
           ? "cancelled"
-          : reason instanceof SpawnTimeoutError || outcome === "error"
-            ? "error"
-            : "done";
+          : reason instanceof SpawnTimeoutError
+            ? "timedOut"
+            : outcome === "error"
+              ? "error"
+              : "done";
       this.settle(job, status);
       this.emit({ type: "settled", handle: this.snapshot(job) });
     }
@@ -319,6 +341,10 @@ class SpawnManager {
     // A cancellation is not the child's failure, so it carries no error: the
     // child's own error here can only be the aborted request talking.
     job.error = status === "cancelled" ? undefined : job.error;
+    if (status === "timedOut") {
+      const base = job.error?.trim() || "Spawn timed out";
+      job.error = job.logPath ? `${base} (log: ${job.logPath})` : base;
+    }
     job.finishedAt = new Date().toISOString();
 
     const elapsed = Date.parse(job.finishedAt) - Date.parse(job.startedAt);
@@ -327,7 +353,8 @@ class SpawnManager {
     job.durationMs = Number.isFinite(elapsed) ? Math.max(0, elapsed) : undefined;
     // A cancellation is not the child's output, so it never goes through
     // summarize(): the fixed literal is the summary, whatever the error says.
-    job.summary = status === "cancelled" ? CANCELLED_SUMMARY : summarize(job.result ?? job.error);
+    const summaryText = status === "error" || status === "timedOut" ? job.error : job.result;
+    job.summary = status === "cancelled" ? CANCELLED_SUMMARY : summarize(summaryText);
 
     // The length is recorded here, next to the other derived fields, so a
     // report the parent will only see truncated is described by the settlement
@@ -338,9 +365,10 @@ class SpawnManager {
     if (this.resultMaxChars === undefined) {
       job.resultChars = undefined;
     } else {
+      const failed = job.status === "error" || job.status === "timedOut";
       const report = outcomeText(
-        job.status === "error" ? job.error : job.result,
-        job.status === "error" ? "unknown error" : "(no output)",
+        failed ? job.error : job.result,
+        failed ? "unknown error" : "(no output)",
       );
       job.resultChars = report.length > this.resultMaxChars ? report.length : undefined;
     }
@@ -380,6 +408,7 @@ class SpawnManager {
       result: job.result,
       outcome: job.outcome,
       error: job.error,
+      logPath: job.logPath,
       summary: job.summary,
       durationMs: job.durationMs,
       cancelRequestedAt: job.cancelRequestedAt,

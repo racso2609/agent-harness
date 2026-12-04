@@ -105,7 +105,7 @@ export const elapsedFor = (spawn: SpawnEntry, now: number): string => {
 
 export const iconFor = (status: string): string => {
   if (status === "done") return "✓";
-  if (status === "error") return "✗";
+  if (status === "error" || status === "timedOut") return "✗";
   // A slashed circle, so a child the user gave up on never reads as a live
   // spinner nor as a failure of its own.
   if (status === "cancelled") return "⊘";

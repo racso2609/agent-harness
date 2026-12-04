@@ -33,7 +33,12 @@ import type { SkillSummary } from "@/skills";
 import { McpManager } from "@/mcp";
 import type { McpServerSummary, McpToolSummary } from "@/mcp";
 import { createToolRegistry, ToolContext, ToolRegistry } from "@/tools";
-import { isInsideRealWorkspace, spawnArtifactPath, workspaceRoot } from "@/tools/paths";
+import {
+  isInsideRealWorkspace,
+  spawnArtifactPath,
+  spawnLogPath,
+  workspaceRoot,
+} from "@/tools/paths";
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -43,6 +48,7 @@ import type {
 } from "@/tools";
 import {
   AgentResponse,
+  ChatEvent,
   ChatEventListener,
   History,
   Provider,
@@ -453,7 +459,7 @@ class SessionManagerImpl implements SessionManager {
     // those are re-queued: a cancelled one stays as history, never as pending
     // work, and a "running" one died with the previous process.
     const deliverable = (handle: SpawnHandle) =>
-      handle.status === "done" || handle.status === "error";
+      handle.status === "done" || handle.status === "error" || handle.status === "timedOut";
     this.undelivered = this.spawnHistory.filter(
       (handle) => deliverable(handle) && !deliveredIds.has(handle.spawnId),
     );
@@ -863,20 +869,35 @@ class SessionManagerImpl implements SessionManager {
       // The same budget the delivery formats with, so the settled handle
       // records the length of a report the parent will only see truncated.
       resultMaxChars: childResultBudget(this.config.config.sessions?.childResultMaxChars),
-      runner: async ({ sessionId, agentId, prompt, context, signal }) => {
-        const child = new SessionManagerImpl(this.config, this.store, this.mcp);
-        child.parentId = sessionId;
-        await child.initialize({ agent: agentId, store: this.store });
-        if (this.approvalHandler) child.approveWith(this.approvalHandler);
+      logPathFactory: (sessionId, spawnId) => this.ensureSpawnLogPath(sessionId, spawnId),
+      runner: async ({ sessionId, agentId, prompt, context, signal, logPath }) => {
+        const log = this.spawnEventLogger(logPath);
+        try {
+          const child = new SessionManagerImpl(this.config, this.store, this.mcp);
+          child.parentId = sessionId;
+          await child.initialize({ agent: agentId, store: this.store });
+          if (this.approvalHandler) child.approveWith(this.approvalHandler);
 
-        // Surface the manager's own abort reason (cancel or timeout) instead of a
-        // message of our own: it is what tells the settlement point why it stopped.
-        if (signal.aborted) throw signal.reason ?? new Error("Spawn aborted");
+          // Surface the manager's own abort reason (cancel or timeout) instead of
+          // a message of our own: it is what tells the settlement point why it
+          // stopped.
+          if (signal.aborted) throw signal.reason ?? new Error("Spawn aborted");
 
-        const fullPrompt = context ? `${context}\n\n${prompt}` : prompt;
-        // The signal travels with the turn so a cancel reaches the request that
-        // is already in flight at the provider, instead of waiting for it to end.
-        return child.ask(fullPrompt, undefined, { signal });
+          const fullPrompt = context ? `${context}\n\n${prompt}` : prompt;
+          // The signal travels with the turn so a cancel reaches the request that
+          // is already in flight at the provider, instead of waiting for it to end.
+          return await child.ask(fullPrompt, log.onEvent, { signal });
+        } catch (err) {
+          // An abort leaves the child's report empty; name the tools it already
+          // ran so the parent has an immediate clue before opening the log.
+          const tools = log.toolNames();
+          if (signal.aborted && tools.length && err instanceof Error) {
+            err.message = `${err.message} (tools: ${tools.join(", ")})`;
+          }
+          throw err;
+        } finally {
+          await log.close();
+        }
       },
     });
 
@@ -896,7 +917,10 @@ class SessionManagerImpl implements SessionManager {
       // for the same child so a re-settle cannot enqueue it twice. A cancelled
       // child has nothing to deliver, so it is left out of the queue (and any
       // stale entry for it is dropped) while staying in the persisted history.
-      const deliverable = event.handle.status === "done" || event.handle.status === "error";
+      const deliverable =
+        event.handle.status === "done" ||
+        event.handle.status === "error" ||
+        event.handle.status === "timedOut";
       this.undelivered = [
         ...this.undelivered.filter((entry) => entry.spawnId !== event.handle.spawnId),
         ...(deliverable ? [event.handle] : []),
@@ -906,6 +930,93 @@ class SessionManagerImpl implements SessionManager {
     });
 
     return this.spawns;
+  }
+
+  // Resolves the incremental log of a child inside the workspace. The same
+  // id checks and symlink jail as the final report artifact apply, so a log
+  // cannot become a way to write outside it.
+  protected ensureSpawnLogPath(sessionId: string, spawnId: string): string | undefined {
+    const root = this.workspaceRoot();
+
+    try {
+      const path = spawnLogPath(root, sessionId, spawnId);
+      const dir = nodePath.dirname(path);
+      if (!isInsideRealWorkspace(root, dir)) {
+        logger.warn(`Dropped the event log of ${spawnId}: ${dir} resolves outside the workspace`);
+        return undefined;
+      }
+
+      fs.mkdirSync(dir, { recursive: true });
+      if (!isInsideRealWorkspace(root, path)) {
+        logger.warn(`Dropped the event log of ${spawnId}: ${path} resolves outside the workspace`);
+        return undefined;
+      }
+
+      return path;
+    } catch (err) {
+      logger.warn(
+        `Could not resolve the event log of ${spawnId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return undefined;
+    }
+  }
+
+  // Writes every child event as one JSON line, from launch to settlement. The
+  // log is best effort: a write failure disables it and never breaks the turn.
+  protected spawnEventLogger(logPath?: string): {
+    onEvent?: ChatEventListener;
+    toolNames: () => string[];
+    close: () => Promise<void>;
+  } {
+    if (!logPath) return { toolNames: () => [], close: async () => {} };
+
+    const tools = new Set<string>();
+    let stream: fs.WriteStream | undefined;
+    try {
+      // The final component is removed first so a symlink cannot redirect the
+      // bytes; "wx" then refuses a link that appeared between the two calls.
+      fs.rmSync(logPath, { force: true });
+      stream = fs.createWriteStream(logPath, { flags: "wx" });
+      stream.on("error", () => {
+        stream = undefined;
+      });
+    } catch (err) {
+      logger.warn(
+        `Could not open the event log ${logPath}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return { toolNames: () => [], close: async () => {} };
+    }
+
+    const onEvent = (event: ChatEvent) => {
+      if (event.type === "toolCallStart" || event.type === "toolCallEnd") {
+        tools.add(event.name);
+      }
+      if (!stream) return;
+      try {
+        stream.write(`${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`);
+      } catch {
+        stream = undefined;
+      }
+    };
+
+    const close = () =>
+      new Promise<void>((resolve) => {
+        if (!stream) return resolve();
+
+        const active = stream;
+        let done = false;
+        const settle = () => {
+          if (done) return;
+          done = true;
+          resolve();
+        };
+        active.once("error", settle);
+        active.end(settle);
+      });
+
+    return { onEvent, toolNames: () => [...tools], close };
   }
 
   // Hands every queued child result to the parent as a system message, in
@@ -940,13 +1051,23 @@ class SessionManagerImpl implements SessionManager {
     // A cancelled child has no report to deliver: say so, and write no artifact
     // for an outcome the user asked to stop. settle() always records the
     // cancellation summary, so it is present here.
-    if (handle.status === "cancelled") return `${header} ${handle.summary ?? "cancelled"}`;
+    if (handle.status === "cancelled") {
+      const lines = [`${header} ${handle.summary ?? "cancelled"}`];
+      if (handle.logPath) lines.push(`Log del hijo: ${handle.logPath}`, ARTIFACT_INSTRUCTION);
+      return lines.join("\n");
+    }
 
-    const report =
-      handle.status === "error"
-        ? outcomeText(handle.error, "unknown error")
-        : outcomeText(handle.result, "(no output)");
+    const failed = handle.status === "error" || handle.status === "timedOut";
+    const report = failed
+      ? outcomeText(handle.error, "unknown error")
+      : outcomeText(handle.result, "(no output)");
     const outcomeLines = turnOutcomeLines(handle.outcome);
+    const logLines = handle.logPath
+      ? [
+          ...(report.includes(handle.logPath) ? [] : [`Log del hijo: ${handle.logPath}`]),
+          ARTIFACT_INSTRUCTION,
+        ]
+      : [];
 
     // A report longer than the budget is not delivered as a silent cut: the
     // whole text goes to an artifact inside the workspace and the message
@@ -955,7 +1076,7 @@ class SessionManagerImpl implements SessionManager {
     // report it never saw. Under the budget the message keeps its original
     // shape, byte for byte, and writes nothing.
     if (report.length <= max) {
-      if (handle.status === "error") return [`${header} ${report}`, ...outcomeLines].join("\n");
+      if (failed) return [`${header} ${report}`, ...outcomeLines, ...logLines].join("\n");
 
       return [header, ...outcomeLines, report].join("\n");
     }
@@ -968,7 +1089,7 @@ class SessionManagerImpl implements SessionManager {
     const summary = summarize(report);
     const path = this.ensureResultArtifact(handle);
 
-    const lines = [header, ...outcomeLines];
+    const lines = [header, ...outcomeLines, ...logLines];
     if (summary) lines.push(`Resumen: ${summary}`);
 
     if (path) {
@@ -1013,7 +1134,8 @@ class SessionManagerImpl implements SessionManager {
     const root = this.workspaceRoot();
 
     try {
-      const report = handle.status === "error" ? handle.error : handle.result;
+      const report =
+        handle.status === "error" || handle.status === "timedOut" ? handle.error : handle.result;
       // Unreachable from formatSpawnResult, which only calls this for a report over
       // the budget (a blank report falls back to a placeholder shorter than any
       // budget). Kept as a defensive type narrowing, silent on purpose: there is

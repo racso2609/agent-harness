@@ -35,7 +35,7 @@ export const formatSpawnOutcome = (handle: {
 }): string => {
   const header = `spawn ${handle.spawnId} ${handle.status} (${handle.agentId})`;
 
-  if (handle.status === "error") {
+  if (handle.status === "error" || handle.status === "timedOut") {
     return `${header}: ${oneLine(outcomeText(handle.error, "unknown error"))}`;
   }
 
