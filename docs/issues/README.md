@@ -8,8 +8,9 @@ es un issue con evidencia en código, plan y criterio de cierre observable. No s
 del TODO todavía: cuando se decida ejecutarlas, el cuerpo se mueve al TODO del paquete
 que corresponda y el cierre al journal.
 
-Estado: `abierto` salvo 01/02/03 (`96cede6`), 05/06 (`09ddff6`), 09/18 (`e6d4f2c`),
-11 (`553f3c6`), 14 (`4c575bd`). Cuerpos en [`docs/journal/`](../journal/README.md).
+Estado: `abierto` salvo 01/02/03 (`96cede6`), 05/06 (`09ddff6`), 08 (`ebb6cb7`),
+09/18 (`e6d4f2c`), 11 (`553f3c6`), 14 (`4c575bd`). Cuerpos en
+[`docs/journal/`](../journal/README.md).
 Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` = SDK,
 `cli` = cliente de terminal, `both` = contrato compartido.
 
