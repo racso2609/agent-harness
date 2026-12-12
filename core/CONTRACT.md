@@ -305,8 +305,9 @@ que lee `provider.listModels()` y busca el modelo activo:
 | sin `image_generation`, o capacidades desconocidas | bucle del agente, sin `generate_image` | turno normal |
 
 "Capacidades desconocidas" cubre un provider sin `listModels` (solo
-`OpenAiProvider` lo implementa hoy) o un modelo ausente del catálogo: se trata
-siempre como chat plano, nunca como modelo de imagen.
+`OpenAiProvider` lo implementa hoy) y un modelo ausente del catálogo; en ambos
+casos el modelo se trata siempre como chat plano, nunca como modelo de imagen.
+Si el catálogo falla, además se registra el error antes de degradar.
 
 `tools.imageGeneration` (`"auto"` por defecto, o `"off"`) fuerza el modo chat:
 con `"off"` tanto `canGenerateImages()` como `imageOnlyModel()` devuelven

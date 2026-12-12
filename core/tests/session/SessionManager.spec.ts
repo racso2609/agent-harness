@@ -3372,7 +3372,163 @@ describe("SessionManager unprompted turns", () => {
     expect(response.images).toBeUndefined();
   });
 
-  it("titles the session after the first real user turn, not the continuation", () => {
+  it("does not generate an image and returns an error result when approval denies generate_image", async () => {
+// tools.approval: "deny" has to reach the tool's own gate: without it the paid
+// request would go through with no way to stop it but dropping the capability.
+const session = new SessionManager(
+makeConfig({ autoCompact: false, tools: { approval: "deny" } }),
+makeStore(),
+);
+session.provider = new OpenAiProvider("https://api.example.com", "key", "model");
+session.providerName = "openai";
+session.model = "model";
+session.provider.listModels = () => [
+{
+name: "model",
+id: "model",
+capabilities: {
+vision: true,
+video: false,
+reasoning: false,
+streaming: true,
+image_generation: true,
+image_edit: false,
+},
+},
+];
+const generateImage = vi.fn(async () => ({
+text: "Image generated",
+images: [{ url: "https://example.com/cat.png" }],
+}));
+session.provider.generateImage = generateImage;
+
+let calls = 0;
+session.provider.chat = vi.fn(async () => {
+calls += 1;
+return calls === 1
+? {
+turn: {
+text: "",
+toolCalls: [{ id: "call_1", name: "generate_image", args: { prompt: "a cat" } }],
+finishReason: "toolCalls" as const,
+},
+}
+: stopTurn("could not draw it");
+});
+
+const response = await session.ask("draw a cat");
+
+expect(generateImage).not.toHaveBeenCalled();
+// The rejection reaches the model as a tool result, not just as a silent no-op.
+const toolMessage = session.history.find(
+(message) => message.role === "tool" && message.toolCallId === "call_1",
+);
+expect(toolMessage).toBeDefined();
+// "[tool error] " is the carrier of isError once the result is flattened
+// into history: without it the model would read the rejection as a success.
+expect(toolMessage?.content).toBe("[tool error] Image generation rejected by the user");
+expect(response.images).toBeUndefined();
+});
+
+it("returns an error result when generate_image is called without a prompt", async () => {
+const session = makeSession();
+session.provider!.listModels = () => [
+{
+name: "model",
+id: "model",
+capabilities: {
+vision: true,
+video: false,
+reasoning: false,
+streaming: true,
+image_generation: true,
+image_edit: false,
+},
+},
+];
+const generateImage = vi.fn(async () => ({
+text: "Image generated",
+images: [{ url: "https://example.com/cat.png" }],
+}));
+session.provider!.generateImage = generateImage;
+
+session.provider!.chat = vi.fn(async () => ({
+turn: {
+text: "",
+toolCalls: [{ id: "call_1", name: "generate_image", args: {} }],
+finishReason: "toolCalls" as const,
+},
+}));
+
+await session.ask("draw a cat");
+
+// The tool throws on bad args: the registry turns that into a tool result the
+// model can read and correct, it does not abort the turn.
+expect(generateImage).not.toHaveBeenCalled();
+const toolMessage = session.history.find(
+(message) => message.role === "tool" && message.toolCallId === "call_1",
+);
+expect(toolMessage).toBeDefined();
+expect(toolMessage?.content).toBe(
+"[tool error] generate_image expects a non-empty 'prompt' string",
+);
+});
+
+it("treats a model with unknown capabilities as chat", async () => {
+const session = makeSession();
+session.provider!.listModels = () => {
+throw new Error("Models not initialized");
+};
+const generateImage = vi.fn(async () => ({ text: "image ready", images: [] }));
+session.provider!.generateImage = generateImage;
+const chat = vi.fn(async () => stopTurn("plain answer"));
+session.provider!.chat = chat;
+
+// The cause is no longer swallowed: a catalog that fails is logged before
+// degrading, so a broken listModels() is diagnosable.
+const debug = vi.spyOn(logger, "debug");
+const response = await session.ask("draw a cat");
+
+expect(chat).toHaveBeenCalledTimes(1);
+expect(generateImage).not.toHaveBeenCalled();
+expect(response.text).toBe("plain answer");
+expect(debug).toHaveBeenCalledWith(
+expect.objectContaining({ err: expect.any(Error) }),
+expect.stringContaining("capabilities"),
+);
+});
+
+it("treats a model missing from the catalog as chat", async () => {
+// A different branch from the failed catalog: listModels() works, it just does
+// not list the active model, so the lookup misses without going through catch.
+const session = makeSession();
+session.provider!.listModels = () => [
+{
+name: "other",
+id: "other",
+capabilities: {
+vision: true,
+video: false,
+reasoning: false,
+streaming: true,
+image_generation: true,
+image_edit: false,
+},
+},
+];
+const generateImage = vi.fn(async () => ({ text: "image ready", images: [] }));
+session.provider!.generateImage = generateImage;
+const chat = vi.fn(async () => stopTurn("plain answer"));
+session.provider!.chat = chat;
+
+const response = await session.ask("draw a cat");
+
+expect(chat).toHaveBeenCalledTimes(1);
+expect(generateImage).not.toHaveBeenCalled();
+expect(response.text).toBe("plain answer");
+});
+
+it("titles the session after the first real user turn, not the continuation", () => {
     const store = makeStore();
     store.list = vi.fn(() => [
       {
