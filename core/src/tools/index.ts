@@ -4,6 +4,7 @@ import { mcpDisabledByEnv } from "@/mcp/mcpEnv";
 import type { SkillRegistry } from "@/skills";
 import { logger } from "@/utils/logger";
 import { ForgetTool } from "./forget";
+import { GenerateImageTool } from "./generateImage";
 import { ListDirTool } from "./listDir";
 import { ReadFileTool } from "./readFile";
 import { RecallTool } from "./recall";
@@ -26,6 +27,9 @@ interface ToolRegistryWiring {
   // Owner of the MCP connections, when the session has any. Enables the
   // mcp__<server>__<tool> tools.
   mcp?: McpManager;
+  // Whether the active model can chat and generate images. Evaluated on every
+  // lookup because the model can change without rebuilding the registry.
+  imageGeneration?: () => boolean;
 }
 
 // Maps a name written in an allowlist to the composite the manager offers.
@@ -130,8 +134,10 @@ export const createToolRegistry = (
   ];
 
   // One source for the names a remote tool must not take: every native name,
-  // including the ones this agent did not ask for.
-  const nativeNames = new Set(all.map((tool) => tool.name));
+  // including the ones this agent did not ask for. generate_image is listed even
+  // when the active model does not offer it, to reserve the name by clarity; the
+  // mcp__ prefix already makes a collision impossible.
+  const nativeNames = new Set([...all.map((tool) => tool.name), "generate_image"]);
 
   const offered =
     allowedTools === undefined ? all : all.filter((tool) => allowedTools.includes(tool.name));
@@ -142,10 +148,22 @@ export const createToolRegistry = (
       // An mcp__ name is not native: only warn when MCP is off, so naming a
       // remote tool in an agent definition does not warn on every build.
       if (mcpUsable && name.startsWith("mcp__")) continue;
+      // generate_image is native but stays out of `all`: it depends on the
+      // active model, not on the config.
+      if (name === "generate_image") continue;
       if (!all.some((tool) => tool.name === name)) {
         logger.warn(`Agent requested unknown tool: ${name}`);
       }
     }
+  }
+
+  // The image tool follows the active model's capability, re-evaluated on
+  // every lookup so switching between a chat model and an image-capable one
+  // does not need a second registry. It is added before MCP so a remote tool
+  // can never shadow it.
+  const imageToolUsable = allowedTools === undefined || allowedTools.includes("generate_image");
+  if (imageToolUsable && wiring.imageGeneration) {
+    registry.addProvider(() => (wiring.imageGeneration?.() ? [new GenerateImageTool()] : []));
   }
 
   // One provider, one registry, one filter. `mcpAllowed` undefined means the
@@ -165,7 +183,7 @@ export const createToolRegistry = (
   return registry;
 };
 
-export { ForgetTool, RecallTool, RememberTool, ToolRegistry, UseSkillTool };
+export { ForgetTool, GenerateImageTool, RecallTool, RememberTool, ToolRegistry, UseSkillTool };
 export type { ToolRegistryWiring };
 export type {
   ApprovalDecision,

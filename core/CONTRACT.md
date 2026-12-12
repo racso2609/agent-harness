@@ -293,6 +293,37 @@ protected async approve(request: ApprovalRequest): Promise<ApprovalDecision> {
 Las sesiones hijas creadas por `spawn` heredan `approvalHandler` y el logger
 activo.
 
+### Enrutado texto / imagen por capacidades del modelo
+
+No hay clasificador de prompts. `ask()` decide con `currentCapabilities()`,
+que lee `provider.listModels()` y busca el modelo activo:
+
+| Capacidades del modelo | Ruta | Historial |
+| -------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------ |
+| `image_generation && streaming` | bucle del agente; el modelo recibe la tool `generate_image` | turno normal, la tool deja un mensaje `tool` |
+| `image_generation && !streaming` | `runImageTurn` → `provider.generateImage` directo | solo el mensaje `user`; las imágenes van en `AgentResponse.images` |
+| sin `image_generation`, o capacidades desconocidas | bucle del agente, sin `generate_image` | turno normal |
+
+"Capacidades desconocidas" cubre un provider sin `listModels` (solo
+`OpenAiProvider` lo implementa hoy) o un modelo ausente del catálogo: se trata
+siempre como chat plano, nunca como modelo de imagen.
+
+`tools.imageGeneration` (`"auto"` por defecto, o `"off"`) fuerza el modo chat:
+con `"off"` tanto `canGenerateImages()` como `imageOnlyModel()` devuelven
+`false`, así que la tool `generate_image` no se ofrece y todo prompt va por el
+bucle del agente. Existe porque un catálogo mal etiquetado dejaría la sesión
+atrapada en solo-imagen sin más salida que cambiar de modelo.
+
+### Aprobación y generación de imágenes
+
+- La tool `generate_image` del bucle del agente **sí** pasa por el gate: llama
+a `ctx.approve({ tool: "generate_image", kind: "exec", subject: prompt })` y
+con decisión `deny` devuelve un `ToolResult` con `isError: true` en vez de
+ejecutar. Con `tools.approval: "deny"` la petición de pago no se hace.
+- La generación pedida por el usuario en el camino solo-imagen (`ask()` →
+`runImageTurn`) **no** pasa por el gate: el prompt es del propio usuario y no
+un efecto lateral que el modelo decidió por su cuenta.
+
 ## Mapa: método interactivo actual → primitivas + flujo CLI
 
 | Hoy (core)                               | Ahora en core                                                              | Flujo CLI                                                                      |
@@ -319,7 +350,7 @@ activo.
 | `tests/commands/`                   | `tests/commands/`                   |
 
 Se quedan en core: `types/`, `providers/`, `tools/`, `agents/`,
-`configuration/`, `session/{SessionManager,SessionStore,classifyAction,history,spawn}.ts`,
+`configuration/`, `session/{SessionManager,SessionStore,history,spawn}.ts`,
 `utils/{env,logger,session}.ts`.
 
 ## Reglas de frontera

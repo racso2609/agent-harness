@@ -1,5 +1,5 @@
 import type { MemoryHit, MemoryKind, MemoryScope } from "@/memory";
-import type { JsonSchema, ToolResult } from "@/types/providers";
+import type { AgentResponse, JsonSchema, ToolResult } from "@/types/providers";
 
 // What a tool is about to do, handed to the approval gate.
 export interface ApprovalRequest {
@@ -69,6 +69,11 @@ export interface ToolContext {
   // Live output of a long-running tool. Chunks are already throttled by the
   // tool. Optional: every tool must work without it.
   onOutput?: (chunk: string) => void;
+  // Generates an image with the active provider. Injected by the session
+  // manager whenever a provider is active. The image_generation capability
+  // only decides whether the generate_image tool is offered in the registry;
+  // it does not gate this callback.
+  generateImage?: (prompt: string) => Promise<AgentResponse>;
 }
 
 // Outcome of a spawn request made through the tool context.

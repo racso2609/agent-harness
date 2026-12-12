@@ -1,6 +1,6 @@
 // TODO: extends data to show
 //
-interface Capabilities {
+export interface Capabilities {
   vision: boolean;
   video: boolean;
   reasoning: boolean;
@@ -85,6 +85,9 @@ export type ToolResult = {
   isError?: boolean;
   reason?: "cancelled" | "timeout" | "exit";
   logPath?: string;
+  // Artifacts a tool produced (e.g. generate_image). They travel with the
+  // result to the caller but never enter the model's text history.
+  images?: { url: string }[];
 };
 
 export type FinishReason = "stop" | "toolCalls" | "length" | "contentFilter" | "other";

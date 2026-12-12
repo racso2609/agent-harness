@@ -44,6 +44,11 @@ interface ToolsConfig {
   writeDeny?: string[];
   // Reinterpret tool calls emitted as plain text markup (DeepSeek-style).
   normalizeTextToolCalls?: boolean;
+  // Whether the model capabilities drive the text/image routing. "off" forces
+  // every prompt through the chat loop and hides generate_image: a badly
+  // labelled catalog would otherwise leave the session stuck in image-only mode
+  // with no way out short of switching models.
+  imageGeneration?: "auto" | "off";
   shell?: ShellToolsConfig;
 }
 
@@ -148,11 +153,6 @@ interface HarnessConfig {
   autoCompact?: boolean;
   autoCompactThreshold?: number;
 
-  // Optional provider/model used only to classify prompts, so the cheap
-  // classification call never pollutes the main conversation history.
-  classificationProvider?: string;
-  classificationModel?: string;
-
   // Provider instances keyed by a free-form id (cheap, openrouter, work...).
   providers: Record<string, ProviderConfig>;
   tools?: ToolsConfig;
@@ -175,6 +175,7 @@ const applyDefaults = (config: HarnessConfig): HarnessConfig => {
   config.tools.approval ??= "auto";
   config.tools.maxOutputBytes ??= 32_768;
   config.tools.normalizeTextToolCalls ??= true;
+  config.tools.imageGeneration ??= "auto";
   config.tools.shell ??= {};
   config.tools.shell.timeoutMs ??= 30_000;
   config.tools.shell.maxOutputBytes ??= 32_768;

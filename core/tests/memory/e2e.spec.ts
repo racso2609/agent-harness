@@ -71,8 +71,8 @@ const makeConfig = (project = "e2e-demo") => {
   } as unknown as Config;
 };
 
-// Deterministic chat backend: the classifier gets its JSON, every other turn
-// echoes a canned answer, so the conversation advances with known text.
+// Deterministic chat backend: every turn echoes a canned answer, so the
+// conversation advances with known text.
 const fakeChat = () => {
   const provider = new OpenAiProvider("http://localhost", "k", "model");
 
@@ -84,9 +84,7 @@ const fakeChat = () => {
   provider.getContextWindow = () => 1_000_000;
   provider.chat = (async (messages: History[]) => {
     const prompt = messages[messages.length - 1]?.content ?? "";
-    const text = prompt.includes("is_image_generation")
-      ? '{"is_image_generation": false}'
-      : `assistant acknowledges: ${prompt}`;
+    const text = `assistant acknowledges: ${prompt}`;
 
     return {
       turn: { text, toolCalls: [], finishReason: "stop" as const },

@@ -99,7 +99,6 @@ describe("SessionManager status", () => {
     session.provider = provider;
     session.providerName = "openai";
     session.model = "model";
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
     provider.chat = vi.fn(async () =>
       stopTurn("ok", { promptTokens: 100, completionTokens: 50, totalTokens: 150 }, 0.25),
     );
@@ -131,7 +130,6 @@ describe("SessionManager status", () => {
       { role: "user", content: "u5" },
       { role: "user", content: "u6" },
     ];
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
     provider.chat = vi.fn(async () => stopTurn());
 
     await session.ask("hello");
@@ -163,7 +161,6 @@ describe("SessionManager status", () => {
       { role: "user", content: "u5" },
       { role: "user", content: "u6" },
     ];
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
     vi.spyOn(provider, "resetContextUsage");
     provider.chat = vi.fn().mockRejectedValue(new Error("gateway exploded"));
 
@@ -192,7 +189,6 @@ describe("SessionManager status", () => {
       { role: "user", content: "u3" },
       { role: "user", content: "u4" },
     ];
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
     provider.chat = vi.fn(async () => stopTurn());
 
     await session.ask("hello");
@@ -215,7 +211,6 @@ describe("SessionManager agent definition", () => {
     session.provider = provider;
     session.providerName = "openai";
     session.model = "model";
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
     return session;
   };
 
@@ -504,7 +499,6 @@ describe("SessionManager agent loop", () => {
     session.provider = provider;
     session.providerName = "openai";
     session.model = "model";
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
     return session;
   };
 
@@ -519,9 +513,8 @@ describe("SessionManager agent loop", () => {
 
     await expect(session.ask("hi", undefined, { signal: controller.signal })).rejects.toBe(reason);
 
-    // Neither the classification nor the model was asked, and the prompt never
-    // entered the history of a session whose turn was over before it began.
-    expect(session.classifyAction).not.toHaveBeenCalled();
+    // Neither the model nor a tool was asked, and the prompt never entered the
+    // history of a session whose turn was over before it began.
     expect(chat).not.toHaveBeenCalled();
     expect(session.history).toEqual([]);
   });
@@ -1075,7 +1068,6 @@ describe("SessionManager turn outcome", () => {
     session.provider = provider;
     session.providerName = "openai";
     session.model = "model";
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
     return session;
   };
 
@@ -1232,7 +1224,6 @@ describe("SessionManager turn events", () => {
     session.provider = provider;
     session.providerName = "openai";
     session.model = "model";
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
     return session;
   };
 
@@ -1436,7 +1427,6 @@ describe("SessionManager spawn", () => {
   // on its own stub: the child provider stub is not always installed (a child
   // that fails during initialize never reaches chat).
   const parentTurn = async (session: ReturnType<typeof makeSession>, prompt = "next turn") => {
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
     session.provider!.chat = vi.fn(async () => stopTurn("parent ok"));
     await session.ask(prompt);
   };
@@ -2047,7 +2037,6 @@ describe("SessionManager spawn", () => {
     session.provider = new OpenAiProvider("https://api.example.com", "key", "model");
     session.providerName = "openai";
     session.model = "model";
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
 
     const handle = session.spawn("coder", "do the thing");
     await session.waitSpawn(handle.spawnId);
@@ -2187,7 +2176,6 @@ describe("SessionManager spawn", () => {
     // that slot when the record carries an agentId: without it the child result,
     // which would be the first message, is the one overwritten instead.
     session["applySystemPrompt"]();
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
 
     const handle = session.spawn("coder", "do the thing");
     await session.waitSpawn(handle.spawnId);
@@ -2238,8 +2226,6 @@ describe("SessionManager spawn", () => {
     await expect(session.load("session-1")).resolves.toBe(true);
 
     expect(session.pendingSpawns()).toEqual([]);
-
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
     session.provider!.chat = vi.fn(async () => stopTurn("parent ok"));
     await session.ask("next turn");
 
@@ -2540,7 +2526,6 @@ describe("SessionManager spawn report artifacts", () => {
     session.provider = new OpenAiProvider("https://api.example.com", "key", "model");
     session.providerName = "openai";
     session.model = "model";
-    vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
     return session;
   };
 
@@ -3154,7 +3139,6 @@ describe("SessionManager unprompted turns", () => {
       session.provider = new OpenAiProvider("https://api.example.com", "key", "model");
       session.providerName = "openai";
       session.model = "model";
-      vi.spyOn(session, "classifyAction").mockResolvedValue("textGeneration");
     }
     return session;
   };
@@ -3227,18 +3211,165 @@ describe("SessionManager unprompted turns", () => {
     ]);
   });
 
-  it("keeps the prompt of an image turn in the history and in conversation()", async () => {
+  it("sends an image-only model straight to image generation", async () => {
     const session = makeSession();
-    vi.spyOn(session, "classifyAction").mockResolvedValue("imageGeneration");
-    session.provider!.generateImage = vi.fn(async () => ({
+    session.provider!.getModel = () => "image-model";
+    session.provider!.listModels = () => [
+      {
+        name: "image-model",
+        id: "image-model",
+        capabilities: {
+          vision: false,
+          video: false,
+          reasoning: false,
+          streaming: false,
+          image_generation: true,
+          image_edit: false,
+        },
+      },
+    ];
+    session.model = "image-model";
+    const generateImage = vi.fn(async () => ({
       text: "image ready",
       images: [{ url: "https://example.com/image.png" }],
     }));
+ session.provider!.generateImage = generateImage;
+ // The route has to skip the chat loop entirely, not run it and then also
+ // generate: a chat spy proves which path was taken.
+ const chat = vi.spyOn(session.provider!, "chat");
 
-    await session.ask("draw a cat");
+ const response = await session.ask("draw a cat");
 
+ expect(chat).not.toHaveBeenCalled();
+ expect(generateImage).toHaveBeenCalledWith("draw a cat");
+    expect(response.images).toEqual([{ url: "https://example.com/image.png" }]);
     expect(session.history).toEqual([{ role: "user", content: "draw a cat" }]);
     expect(session.conversation()).toEqual([{ role: "user", content: "draw a cat" }]);
+  });
+
+  it("offers generate_image to a chat model with the capability and returns its images", async () => {
+    const session = makeSession();
+    session.provider!.listModels = () => [
+      {
+        name: "model",
+        id: "model",
+        capabilities: {
+          vision: true,
+          video: false,
+          reasoning: false,
+          streaming: true,
+          image_generation: true,
+          image_edit: false,
+        },
+      },
+    ];
+    const generateImage = vi.fn(async () => ({
+      text: "Image generated",
+      images: [{ url: "https://example.com/cat.png" }],
+    }));
+    session.provider!.generateImage = generateImage;
+
+    const seenTools: string[][] = [];
+    session.provider!.chat = vi.fn(async (_history, options) => {
+      seenTools.push((options?.tools ?? []).map((tool) => tool.name));
+      return seenTools.length === 1
+        ? {
+            turn: {
+              text: "",
+              toolCalls: [{ id: "call_1", name: "generate_image", args: { prompt: "a cat" } }],
+              finishReason: "toolCalls" as const,
+            },
+          }
+        : stopTurn("here it is");
+    });
+
+    const response = await session.ask("draw a cat");
+
+    expect(seenTools[0]).toContain("generate_image");
+    expect(generateImage).toHaveBeenCalledWith("a cat");
+    expect(response.images).toEqual([{ url: "https://example.com/cat.png" }]);
+    expect(response.text).toBe("here it is");
+    expect(session.history).toContainEqual({
+      role: "tool",
+      toolCallId: "call_1",
+      content: "Image generated",
+    });
+ // The images travel in the response only: the turn keeps the tool text.
+ expect(JSON.stringify(session.history)).not.toContain("example.com/cat.png");
+  });
+
+  it("sends an image-only model through the chat loop when imageGeneration is off", async () => {
+ // A badly labelled catalog would otherwise trap the session: the override
+ // has to win over the capability flags.
+ const session = new SessionManager(
+ makeConfig({ autoCompact: false, tools: { imageGeneration: "off" } }),
+ makeStore(),
+ );
+ session.provider = new OpenAiProvider("https://api.example.com", "key", "model");
+ session.providerName = "openai";
+ session.model = "image-model";
+ session.provider.getModel = () => "image-model";
+ session.provider.listModels = () => [
+ {
+ name: "image-model",
+ id: "image-model",
+ capabilities: {
+ vision: false,
+ video: false,
+ reasoning: false,
+ streaming: false,
+ image_generation: true,
+ image_edit: false,
+ },
+ },
+ ];
+ const generateImage = vi.fn(async () => ({ text: "image ready", images: [] }));
+ session.provider.generateImage = generateImage;
+
+ const seenTools: string[][] = [];
+ session.provider.chat = vi.fn(async (_history, options) => {
+ seenTools.push((options?.tools ?? []).map((tool) => tool.name));
+ return stopTurn("plain answer");
+ });
+
+ const response = await session.ask("draw a cat");
+
+ expect(generateImage).not.toHaveBeenCalled();
+ expect(seenTools[0]).not.toContain("generate_image");
+ expect(response.text).toBe("plain answer");
+ expect(session.history).toEqual([
+ { role: "user", content: "draw a cat" },
+ { role: "assistant", content: "plain answer" },
+ ]);
+ });
+
+ it("does not offer generate_image when the chat model lacks the capability", async () => {
+    const session = makeSession();
+    session.provider!.listModels = () => [
+      {
+        name: "model",
+        id: "model",
+        capabilities: {
+          vision: false,
+          video: false,
+          reasoning: false,
+          streaming: true,
+          image_generation: false,
+          image_edit: false,
+        },
+      },
+    ];
+
+    const seenTools: string[][] = [];
+    session.provider!.chat = vi.fn(async (_history, options) => {
+      seenTools.push((options?.tools ?? []).map((tool) => tool.name));
+      return stopTurn("plain answer");
+    });
+
+    const response = await session.ask("draw a cat");
+
+    expect(seenTools[0]).not.toContain("generate_image");
+    expect(response.images).toBeUndefined();
   });
 
   it("titles the session after the first real user turn, not the continuation", () => {

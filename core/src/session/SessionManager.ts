@@ -48,6 +48,7 @@ import type {
 } from "@/tools";
 import {
   AgentResponse,
+  Capabilities,
   ChatEvent,
   ChatEventListener,
   History,
@@ -61,7 +62,6 @@ import { ConversationEntry, SessionStatus, SessionSummary, SessionUsage } from "
 import { generateSessionId } from "@/utils/session";
 import { logger } from "@/utils/logger";
 import type { ApprovalHandler } from "@/contract";
-import { ClassifiedAction, classifyAction } from "./classifyAction";
 import {
   compactHistoryWithSummary,
   DEFAULT_COMPACT_THRESHOLD,
@@ -263,15 +263,13 @@ interface SessionManager {
   compactSession: () => Promise<boolean>;
   // Returns the current session usage, cost and context status.
   status: () => SessionStatus;
-  // Routes the prompt to text or image generation based on classification.
+  // Routes the prompt to text or image generation based on the active model's
+  // capabilities.
   ask: (
     prompt: string,
     onEvent?: ChatEventListener,
     options?: AskTurnOptions,
   ) => Promise<AgentResponse>;
-  // internal
-  // la idea es agharrar el propmt pasaarlo por un agent peque;o que no consuma mucho y preguntarle que tipo de accion es textGeneration or imageGeneration para luego enrutarlo a la accion correcta del provider (jev)
-  classifyAction: (prompt: string, signal?: AbortSignal) => Promise<ClassifiedAction>;
 }
 
 class SessionManagerImpl implements SessionManager {
@@ -302,9 +300,6 @@ class SessionManagerImpl implements SessionManager {
   provider?: Provider;
   // Conversation history owned by the session, replayed into the provider.
   history: History[] = [];
-  // Secondary provider used only to classify prompts. Kept isolated so its
-  // classification traffic never pollutes the main conversation history.
-  classifierProvider?: Provider;
   // Name of the active provider as keyed in the config.
   providerName?: string;
   // Active model id.
@@ -364,6 +359,7 @@ class SessionManagerImpl implements SessionManager {
     this.tools = createToolRegistry(this.config, undefined, {
       skills: this.skillRegistry,
       mcp: this.mcp,
+      imageGeneration: () => this.canGenerateImages(),
     });
     this.createdAt = new Date().toISOString();
   }
@@ -388,6 +384,7 @@ class SessionManagerImpl implements SessionManager {
     this.tools = createToolRegistry(this.config, agent.tools, {
       skills: this.skillRegistry,
       mcp: this.mcp,
+      imageGeneration: () => this.canGenerateImages(),
     });
 
     const providerName = agent.provider ?? this.config.config.defaultProvider;
@@ -404,8 +401,6 @@ class SessionManagerImpl implements SessionManager {
 
     this.providerName = providerName;
     this.model = this.provider.getModel();
-
-    await this.initializeClassifier();
 
     const resumed = options.sessionId && (await this.load(options.sessionId));
 
@@ -437,6 +432,7 @@ class SessionManagerImpl implements SessionManager {
     this.tools = createToolRegistry(this.config, agent.tools, {
       skills: this.skillRegistry,
       mcp: this.mcp,
+      imageGeneration: () => this.canGenerateImages(),
     });
 
     this.history = record.history ?? [];
@@ -481,8 +477,6 @@ class SessionManagerImpl implements SessionManager {
     };
     this.costUsd = record.costUsd ?? 0;
     this.lastOutcome = record.lastOutcome;
-
-    await this.initializeClassifier();
 
     // Single injection point for resumed sessions: the history is
     // restored by now, so the block lands right after the persona.
@@ -613,8 +607,6 @@ class SessionManagerImpl implements SessionManager {
     this.provider = provider;
     this.providerName = name;
     this.model = provider.getModel();
-
-    await this.initializeClassifier();
 
     this.save();
     return true;
@@ -760,10 +752,9 @@ class SessionManagerImpl implements SessionManager {
     this.tools = createToolRegistry(this.config, agent.tools, {
       skills: this.skillRegistry,
       mcp: this.mcp,
+      imageGeneration: () => this.canGenerateImages(),
     });
     this.applySystemPrompt(true);
-
-    await this.initializeClassifier();
 
     this.save();
     return true;
@@ -1229,28 +1220,26 @@ class SessionManagerImpl implements SessionManager {
     }
   }
 
-  // Classifies the prompt and dispatches it to text or image generation.
+  // Dispatches the prompt to image generation or the agent loop by looking at
+  // the active model's capabilities, with no extra classification request.
   async ask(
     prompt: string,
     onEvent?: ChatEventListener,
     options: AskTurnOptions & { signal?: AbortSignal } = {},
   ) {
     if (!this.provider) throw new Error("Session not initialized");
-    // Already cancelled: do not spend a classification call nor touch history.
+    // Already cancelled: do not touch history or spend a request.
     if (options.signal?.aborted) throw options.signal.reason;
 
     // Deliver before the turn reads history, so the parent starts the turn
     // with the child results already in context instead of mid-conversation.
     this.flushPendingSpawns();
 
-    const action = await this.classifyAction(prompt, options.signal);
-
     let response: AgentResponse;
     try {
-      response =
-        action === "imageGeneration"
-          ? await this.runImageTurn(prompt, options)
-          : await this.runAgentLoop(prompt, onEvent, options);
+      response = this.imageOnlyModel()
+        ? await this.runImageTurn(prompt, options)
+        : await this.runAgentLoop(prompt, onEvent, options);
     } catch (err) {
       this.recordFailedTurn(err);
       this.save();
@@ -1309,6 +1298,9 @@ class SessionManagerImpl implements SessionManager {
       totalTokens: 0,
     };
     let costUsd = 0;
+    // Images produced by tools during the turn. They are returned with the
+    // answer, never written into the text history.
+    const images: { url: string }[] = [];
     // Failures are tracked twice: all of them go into an unfinished turn's
     // pending list, but only the ones that survived one forced retry make a
     // final answer a failure.
@@ -1360,6 +1352,7 @@ class SessionManagerImpl implements SessionManager {
           usage,
           costUsd,
           outcome,
+          ...(images.length ? { images } : {}),
         };
       }
 
@@ -1400,7 +1393,7 @@ class SessionManagerImpl implements SessionManager {
         this.appendAssistant(text, []);
         this.save();
 
-        return { text, usage, costUsd, outcome };
+        return { text, usage, costUsd, outcome, ...(images.length ? { images } : {}) };
       }
 
       this.appendAssistant(result.turn.text, toolCalls);
@@ -1421,6 +1414,7 @@ class SessionManagerImpl implements SessionManager {
             usage,
             costUsd,
             outcome,
+            ...(images.length ? { images } : {}),
           };
         }
 
@@ -1429,6 +1423,7 @@ class SessionManagerImpl implements SessionManager {
           usage,
           costUsd,
           outcome: this.outcomeOf(),
+          ...(images.length ? { images } : {}),
         };
       }
 
@@ -1437,6 +1432,8 @@ class SessionManagerImpl implements SessionManager {
       for (const call of toolCalls) {
         const toolResult = await this.runTool(call, onEvent, options.signal);
         appliedToolResults++;
+
+        if (toolResult.images?.length) images.push(...toolResult.images);
 
         if (toolResult.isError) {
           failedTools.push(call.name);
@@ -1504,7 +1501,7 @@ class SessionManagerImpl implements SessionManager {
     this.appendAssistant(finalText, []);
     this.save();
 
-    return { text: finalText, usage, costUsd, outcome };
+    return { text: finalText, usage, costUsd, outcome, ...(images.length ? { images } : {}) };
   }
 
   // Tool calls run sequentially in v1 so ordering and logs stay predictable.
@@ -1560,6 +1557,15 @@ class SessionManagerImpl implements SessionManager {
     }
 
     return result;
+  }
+
+  // Generates an image without touching the history: the tool that requests it
+  // already owns the turn, so a second user message would duplicate the prompt.
+  protected async generateImage(prompt: string): Promise<AgentResponse> {
+    const provider = this.provider;
+    if (!provider) throw new Error("Session not initialized");
+
+    return provider.generateImage(prompt);
   }
 
   // The user turn as it enters the history. The flag travels with the message
@@ -1624,6 +1630,7 @@ class SessionManagerImpl implements SessionManager {
       rememberMemory: (input) => this.rememberMemory(input),
       forgetMemory: (id, scope) => this.forgetMemory(id, scope),
       listMemories: (limit) => this.listMemories(limit),
+      generateImage: (prompt) => this.generateImage(prompt),
       // Streams shell/tool output live, tagged with the originating call so the
       // UI can attribute it.
       onOutput: (chunk) => {
@@ -1980,45 +1987,44 @@ class SessionManagerImpl implements SessionManager {
     }
   }
 
-  // Determines whether the prompt is a text or image generation request.
-  // Uses the isolated classifier provider when available so the extra call
-  // never lands in the main conversation history.
-  async classifyAction(prompt: string, signal?: AbortSignal) {
-    if (!this.provider) throw new Error("Session not initialized");
-    return classifyAction(prompt, this.classifierProvider ?? this.provider, signal);
-  }
-
-  // Builds the secondary provider used only for prompt classification.
-  // Falls back to the main provider when no dedicated one is configured.
-  protected async initializeClassifier() {
-    const name = this.config.config.classificationProvider ?? this.providerName;
-    const model = this.config.config.classificationModel ?? this.config.config.model;
-
-    if (!name || !model) {
-      this.classifierProvider = undefined;
-      return;
-    }
-
-    const providerConfig = this.config.config.providers[name];
-    if (!providerConfig) {
-      this.classifierProvider = undefined;
-      return;
-    }
+  // Capabilities of the active model, when the provider exposes its catalog.
+  // Undefined means "unknown", which callers treat as a plain chat model.
+  protected currentCapabilities(): Capabilities | undefined {
+    const provider = this.provider;
+    if (!provider?.listModels) return undefined;
 
     try {
-      const provider = this.createProvider(name, providerConfig, model);
-      await provider.initialize();
-
-      if (!provider.setModel(model)) {
-        this.classifierProvider = undefined;
-        return;
-      }
-
-      this.classifierProvider = provider;
-    } catch (err) {
-      logger.warn({ err }, "classifier provider init failed, using fallback");
-      this.classifierProvider = undefined;
+      const model = provider.getModel();
+      return provider.listModels().find((entry) => entry.id === model || entry.name === model)
+        ?.capabilities;
+    } catch {
+      return undefined;
     }
+  }
+
+  // Whether the active model can chat and generate images at once: the model
+  // stays in its tool loop and gets generate_image. tools.imageGeneration: "off"
+  // turns the whole feature off, so a badly labelled catalog cannot trap the
+  // session in image-only mode.
+  protected canGenerateImages(): boolean {
+    if (this.imageGenerationOff()) return false;
+
+    const capabilities = this.currentCapabilities();
+    return capabilities?.image_generation === true && capabilities.streaming === true;
+  }
+
+  // An image-only model cannot run the tool loop: its prompt goes straight to
+  // the image endpoint. tools.imageGeneration: "off" disables this route, so
+  // every prompt goes through the chat loop instead.
+  protected imageOnlyModel(): boolean {
+    if (this.imageGenerationOff()) return false;
+
+    const capabilities = this.currentCapabilities();
+    return capabilities?.image_generation === true && capabilities.streaming !== true;
+  }
+
+  protected imageGenerationOff(): boolean {
+    return this.config.config.tools?.imageGeneration === "off";
   }
 
   // Loads markdown agent definitions from disk, replacing the embedded-only
