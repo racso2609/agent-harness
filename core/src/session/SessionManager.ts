@@ -70,7 +70,9 @@ import {
 import { repairDanglingToolCalls, SessionRecord, SessionStore } from "./SessionStore";
 import {
   childResultBudget,
+  DEFAULT_RETRY_GUIDANCE,
   outcomeText,
+  retryable,
   SpawnEventListener,
   SpawnHandle,
   SpawnManager,
@@ -99,7 +101,47 @@ export interface SessionOptions {
 export interface SpawnOptions {
   // Extra context prepended to the child's prompt.
   context?: string;
+  // Where the child should resume from. Kept apart from `context` because
+  // a retry needs both halves at once ("what the parent already knows"
+  // and "where to pick up"); it is composed ahead of the context so the
+  // child reads its own task last.
+  guidance?: string;
+  // spawnId of the child this spawn relaunches. A retry is a new child,
+  // not a resurrection of the old one, so this link is the only thing
+  // joining the two; the handle carries it as `retriedFrom`.
+  retryOf?: string;
 }
+
+// What a caller may adjust when relaunching a child. The agent and the
+// prompt always come from the original handle, so a retry can never
+// silently change what the child was asked to do; only the orientation it
+// resumes with and the context it starts from are the caller's to override.
+export interface RetrySpawnOptions {
+  context?: string;
+  guidance?: string;
+}
+
+// Builds the text the child really receives. Every block is optional and an
+// absent or blank one is dropped instead of composed: a guidance of only
+// spaces would otherwise leave a stray blank line above the context. The
+// order is guidance -> context -> prompt because the child reads its own
+// task last, with the orientation already framing what to do with it.
+export const composeChildPrompt = (parts: {
+  guidance?: string;
+  context?: string;
+  prompt: string;
+}): string =>
+  [parts.guidance, parts.context, parts.prompt]
+    .filter((block) => Boolean(block && block.trim()))
+    .join("\n\n");
+
+// Text that closes the delivery of a failed child. It names the child the
+// user can relaunch, states that the parent must not relaunch it on its own
+// (retrying is a user decision) and asks the parent to propose a smaller
+// scope, because relaunching an oversized task unchanged is the most likely
+// way to time out again.
+export const retryHint = (handle: SpawnHandle): string =>
+  `Puedes relanzarlo con /retry ${handle.spawnId}: lo lanza el usuario, no lo lances t\u00fa. Para acotar el alcance, prop\u00f3n qu\u00e9 dejar fuera y pide ese retry.`;
 
 // Registry mapping a backend type (the `type` field of a provider entry) to a
 // factory that builds the concrete Provider implementation. Provider entries
@@ -244,6 +286,14 @@ interface SessionManager {
   approveWith: (handler: ApprovalHandler) => void;
   // Launches a background child agent. Returns a handle immediately.
   spawn: (agentId: string, prompt: string, options?: SpawnOptions) => SpawnHandle;
+  // Relaunches a settled child that failed, as a NEW child. The original is
+  // never touched: it keeps its own final status and stays in childHistory(),
+  // and the new handle carries `retriedFrom` pointing at it. Only a timed out
+  // or failed child qualifies: a running one has not finished, a done one needs
+  // nothing and a cancelled one was stopped on purpose. Retrying is always a
+  // user decision (/retry); the harness never does it on its own. Reads
+  // childHistory(), so it also works on a child restored by /resume.
+  retrySpawn: (spawnId: string, options?: RetrySpawnOptions) => SpawnHandle;
   // Returns a snapshot of a background child, or undefined when unknown.
   pollSpawn: (spawnId: string) => SpawnHandle | undefined;
   // Lists every background child spawned by this session.
@@ -773,11 +823,35 @@ class SessionManagerImpl implements SessionManager {
       sessionId: this.sessionId,
       prompt,
       context: options.context,
+      guidance: options.guidance,
+      retriedFrom: options.retryOf,
     });
 
     this.spawnHistory = [...this.spawnHistory, handle];
 
     return handle;
+
+  }
+  // Relaunches a child that died as a new child with the same agent and the
+  // same prompt, so the caller never retypes what the child was asked to do and
+  // the task cannot drift between attempts. The lookup reads spawnHistory (not
+  // listSpawns) on purpose: only the persisted history holds the children of a
+  // previous run, and /resume followed by a retry must relaunch the same task.
+  // The spawnEnabled gate is left to spawn(), which retrying goes through.
+  retrySpawn(spawnId: string, options: RetrySpawnOptions = {}): SpawnHandle {
+    const original = this.spawnHistory.find((entry) => entry.spawnId === spawnId);
+    if (!original) throw new Error(`Unknown spawn: ${spawnId}`);
+    if (!retryable(original.status)) {
+      throw new Error(
+        `Only a timed out or failed child can be retried: ${spawnId} is ${original.status}`,
+      );
+    }
+
+    return this.spawn(original.agentId, original.prompt, {
+      context: options.context ?? original.context,
+      guidance: options.guidance ?? DEFAULT_RETRY_GUIDANCE(original),
+      retryOf: spawnId,
+    });
   }
 
   pollSpawn(spawnId: string) {
@@ -861,7 +935,7 @@ class SessionManagerImpl implements SessionManager {
       // records the length of a report the parent will only see truncated.
       resultMaxChars: childResultBudget(this.config.config.sessions?.childResultMaxChars),
       logPathFactory: (sessionId, spawnId) => this.ensureSpawnLogPath(sessionId, spawnId),
-      runner: async ({ sessionId, agentId, prompt, context, signal, logPath }) => {
+      runner: async ({ sessionId, agentId, prompt, context, guidance, signal, logPath }) => {
         const log = this.spawnEventLogger(logPath);
         try {
           const child = new SessionManagerImpl(this.config, this.store, this.mcp);
@@ -874,7 +948,7 @@ class SessionManagerImpl implements SessionManager {
           // stopped.
           if (signal.aborted) throw signal.reason ?? new Error("Spawn aborted");
 
-          const fullPrompt = context ? `${context}\n\n${prompt}` : prompt;
+          const fullPrompt = composeChildPrompt({ guidance, context, prompt });
           // The signal travels with the turn so a cancel reaches the request that
           // is already in flight at the provider, instead of waiting for it to end.
           return await child.ask(fullPrompt, log.onEvent, { signal });
@@ -1067,7 +1141,9 @@ class SessionManagerImpl implements SessionManager {
     // report it never saw. Under the budget the message keeps its original
     // shape, byte for byte, and writes nothing.
     if (report.length <= max) {
-      if (failed) return [`${header} ${report}`, ...outcomeLines, ...logLines].join("\n");
+      if (failed) {
+        return [`${header} ${report}`, ...outcomeLines, ...logLines, retryHint(handle)].join("\n");
+      }
 
       return [header, ...outcomeLines, report].join("\n");
     }
@@ -1095,6 +1171,9 @@ class SessionManagerImpl implements SessionManager {
     }
 
     lines.push("---", body);
+    // The hint still closes a truncated report: it is the only line the parent
+    // can act on, and the artifact branch would otherwise hide it.
+    if (failed) lines.push(retryHint(handle));
 
     return lines.join("\n");
   }

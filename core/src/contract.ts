@@ -60,8 +60,24 @@ export interface AskOptions {
 }
 
 export interface SpawnOptions {
-  // Extra context prepended to the child's prompt.
-  context?: string;
+ // Extra context prepended to the child's prompt.
+ context?: string;
+ // Where the child should resume from, as opposed to what the parent already
+ // knows. Kept apart from `context` on purpose: a retry needs both, and the
+ // runner composes guidance -> context -> prompt so the child reads its own
+ // task last. An absent or blank guidance is dropped from the composition.
+ guidance?: string;
+}
+
+// What a caller may override when relaunching a child. Everything else (agent,
+// prompt and the retry link) is inherited from the original handle, so a retry
+// can never silently change what the child was asked to do; only the
+// orientation and the context it resumes with are the caller's to adjust.
+export interface RetrySpawnOptions {
+ // Replaces the context the retry would otherwise inherit.
+ context?: string;
+ // Replaces the default orientation built from the original handle.
+ guidance?: string;
 }
 
 // Non-interactive public surface of the harness. No terminal concerns.
@@ -145,6 +161,34 @@ export interface IHarness {
 
   // --- background children ---
   spawn(agentId: string, prompt: string, options?: SpawnOptions): SpawnHandle;
+ // Relaunches a child that died as a new child, never as a resurrection of the
+ // old one. The original is left untouched as history: it keeps its own final
+ // status ("timedOut" or "error") and stays in childHistory() next to the one
+ // that replaces it. The new child carries `retriedFrom` pointing at it, and
+ // the original prompt and agent, so what the child was asked to do is not
+ // re-typed by the caller and cannot drift from the first attempt.
+ //
+ // Only a timed out or failed child can be retried. A running child has not
+ // finished and relaunching it would duplicate work that may still succeed; a
+ // done child needs no retry; and a cancelled child is a gesture of the user,
+ // so offering to relaunch it would contradict the decision already taken.
+ //
+ // Retrying is always a user decision: nothing in the harness retries on its
+ // own, because an automatic retry of a child that timed out for lack of
+ // budget tends to time out again and to spend tokens twice. The caller (the
+ // CLI, on /retry) asks for it; the parent model is only told it can.
+ //
+ // It also works on a child restored from a previous run: the lookup reads
+ // childHistory(), and the original prompt is persisted in SessionRecord.spawns,
+ // so a /resume followed by a retry relaunches the same task instead of asking
+ // the user to reconstruct it.
+ //
+ // The orientation and the context default to what the original handle carries
+ // (its own guidance, or the standard retry text naming its log) and `options`
+ // overrides them. Throws for an unknown spawn id and for a child whose status
+ // is not retryable, and spawning disabled by config still throws inside
+ // spawn(); in all three cases no child is launched.
+ retrySpawn(spawnId: string, options?: RetrySpawnOptions): SpawnHandle;
   pollSpawn(spawnId: string): SpawnHandle | undefined;
   // Asks a child of this process to stop and reports whether the abort was
   // delivered. Synchronous on purpose, because it only signals: the handle

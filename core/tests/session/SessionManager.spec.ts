@@ -15,12 +15,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatEvent } from "../../src/types/providers";
 import type { Config } from "../../src/configuration";
 import { OpenAiProvider } from "../../src/providers/openai";
-import { SessionManager } from "../../src/session/SessionManager";
+import { retryHint, SessionManager } from "../../src/session/SessionManager";
 import { summarize } from "../../src/session/spawn";
 import { resolveInWorkspace } from "../../src/tools/paths";
 import { logger } from "../../src/utils/logger";
 import type { SessionStore } from "../../src/session/SessionStore";
-import { CANCELLED_SUMMARY, type SpawnHandle } from "../../src/session/spawn";
+import { CANCELLED_SUMMARY, DEFAULT_RETRY_GUIDANCE, type SpawnHandle } from "../../src/session/spawn";
 
 const makeConfig = (overrides: Record<string, unknown> = {}) => {
   const config = { providers: {}, ...overrides };
@@ -1705,8 +1705,13 @@ describe("SessionManager spawn", () => {
   it("marks a failed child with its error and no answer section", () => {
     const session = makeSession();
 
+      // A failed child now closes its message with the retry hint: it is the only
+      // thing the parent can act on after a failure.
     expect(formatter(session)(handleWith({ status: "error", error: "provider down" }))).toBe(
+      [
       "[spawn spawn-1 · coder · error] provider down",
+      "Puedes relanzarlo con /retry spawn-1: lo lanza el usuario, no lo lances tú. Para acotar el alcance, propón qué dejar fuera y pide ese retry.",
+      ].join("\n"),
     );
   });
 
@@ -1714,7 +1719,10 @@ describe("SessionManager spawn", () => {
     const session = makeSession();
 
     expect(formatter(session)(handleWith({ status: "error" }))).toBe(
+      [
       "[spawn spawn-1 · coder · error] unknown error",
+      "Puedes relanzarlo con /retry spawn-1: lo lanza el usuario, no lo lances tú. Para acotar el alcance, propón qué dejar fuera y pide ese retry.",
+      ].join("\n"),
     );
   });
 
@@ -1819,12 +1827,14 @@ describe("SessionManager spawn", () => {
     const [child] = session.listSpawns();
 
     // The progress strip needs the identity, the status and the two
-    // timestamps; anything less and it cannot render a row.
+    // timestamps; anything less and it cannot render a row. The context is on
+// the handle too, because a retry inherits it from the original.
     expect(child).toEqual({
       spawnId: expect.stringMatching(/^spawn-/),
       sessionId: session.sessionId,
       agentId: "coder",
       prompt: "do the thing",
+context: "ctx",
       status: "running",
       startedAt: expect.any(String),
       logPath: expect.any(String),
@@ -2468,6 +2478,452 @@ describe("SessionManager spawn", () => {
 // Report artifacts: a child report longer than the delivery budget is not
 // delivered as a silent cut. The whole text lands in a file the parent can
 // read, and the message says where it is, how long it is and how much was kept.
+describe("SessionManager retry", () => {
+ const retryConfig = {
+   autoCompact: false,
+   defaultProvider: "openai",
+   model: "model",
+   providers: { openai: { url: "https://api.example.com", apikey: "key" } },
+ };
+
+ // Child turns and the failure injection share one stub: a case that needs a
+ // failed child rejects on initialize, so the same spy serves both.
+ const stubProvider = (text = "child answer") => {
+   vi.spyOn(OpenAiProvider.prototype, "initialize").mockResolvedValue();
+   vi.spyOn(OpenAiProvider.prototype, "setModel").mockReturnValue(true);
+   vi.spyOn(OpenAiProvider.prototype, "getModel").mockImplementation(function (
+     this: OpenAiProvider,
+   ) {
+     return (this as unknown as { model?: string }).model ?? "model";
+   });
+   vi.spyOn(OpenAiProvider.prototype, "getContextWindow").mockReturnValue(1000);
+   return vi.spyOn(OpenAiProvider.prototype, "chat").mockResolvedValue(stopTurn(text));
+ };
+
+ const makeStore = (saved: unknown[] = []) => {
+   const store = {
+     save: vi.fn((record: unknown) => {
+       saved.push(JSON.parse(JSON.stringify({ ...(record as object), version: 4 })));
+     }),
+     load: vi.fn(() => null),
+     list: vi.fn(() => []),
+   };
+   return store as unknown as SessionStore;
+ };
+
+ const makeSession = (overrides: Record<string, unknown> = {}, saved: unknown[] = []) => {
+   const session = new SessionManager(
+     makeConfig({ ...retryConfig, ...overrides }),
+     makeStore(saved),
+   );
+   session.provider = new OpenAiProvider("https://api.example.com", "key", "model");
+   session.providerName = "openai";
+   session.model = "model";
+   return session;
+ };
+
+ const parentTurn = async (session: ReturnType<typeof makeSession>, prompt = "next turn") => {
+   session.provider!.chat = vi.fn(async () => stopTurn("parent ok"));
+   await session.ask(prompt);
+ };
+
+ const deliveredFor = (session: ReturnType<typeof makeSession>, spawnId: string): string[] =>
+   session.history
+     .filter((message) => message.role === "system")
+     .map((message) => message.content)
+     .filter((content) => content.includes(`[spawn ${spawnId} `));
+
+ // A child that runs long enough to be cancelled while it is still running.
+ const stubHangingProvider = () => {
+   vi.spyOn(OpenAiProvider.prototype, "initialize").mockResolvedValue();
+   vi.spyOn(OpenAiProvider.prototype, "setModel").mockReturnValue(true);
+   vi.spyOn(OpenAiProvider.prototype, "getContextWindow").mockReturnValue(1000);
+   return vi.spyOn(OpenAiProvider.prototype, "chat").mockImplementation(
+     (history, options) =>
+       new Promise((_resolve, reject) => {
+         options?.signal?.addEventListener("abort", () => reject(options.signal!.reason));
+         // The prompt is read so the spy registers the call before the abort.
+         void history;
+       }),
+   );
+ };
+
+ afterEach(() => {
+   vi.restoreAllMocks();
+ });
+
+ // Guidance is orientation, not context: it goes FIRST so the child reads its
+ // own task last, and the three blocks are separated by a blank line.
+ it("prepends the guidance before the context and the prompt", async () => {
+   const chat = stubProvider("ok");
+   const session = makeSession();
+
+   const handle = session.spawn("coder", "the task", {
+     context: "shared ctx",
+     guidance: "resume from step 2",
+   });
+   await session.waitSpawn(handle.spawnId);
+
+   const history = chat.mock.calls.at(-1)?.[0] ?? [];
+   expect(history).toContainEqual({
+     role: "user",
+     content: "resume from step 2\n\nshared ctx\n\nthe task",
+   });
+ });
+
+ // A guidance of only spaces is absent, not an empty paragraph: composing it
+ // would leave a stray blank line above the context.
+ it("omits a blank guidance", async () => {
+   const chat = stubProvider("ok");
+   const session = makeSession();
+
+   const handle = session.spawn("coder", "the task", {
+     context: "shared ctx",
+     guidance: " ",
+   });
+   await session.waitSpawn(handle.spawnId);
+
+   const history = chat.mock.calls.at(-1)?.[0] ?? [];
+   expect(history).toContainEqual({ role: "user", content: "shared ctx\n\nthe task" });
+ });
+
+ // The retry is a NEW child with the same task: same agent, same prompt, and
+ // a link back to the one it replaces. The original is left alone.
+ it("retries a timed out child with the inherited prompt and agent", async () => {
+   stubProvider("child answer");
+   const session = makeSession();
+
+   const original = session.spawn("coder", "do the thing");
+   await session.waitSpawn(original.spawnId);
+
+   // Force the timeout status the retry is meant for, instead of waiting out
+   // a real budget: what is under test is the relaunch, not the timer.
+   const timedOut = { ...session.childHistory()[0], status: "timedOut" as const };
+session.spawnHistory = session
+.childHistory()
+.map((entry) => (entry.spawnId === timedOut.spawnId ? timedOut : entry));
+
+   const retry = session.retrySpawn(original.spawnId);
+
+   expect(retry).toMatchObject({
+     agentId: "coder",
+     prompt: "do the thing",
+     retriedFrom: original.spawnId,
+     status: "running",
+   });
+
+   const settled = await session.waitSpawn(retry.spawnId);
+   expect(settled?.status).toBe("done");
+
+   // The original keeps its own status: a retry never rewrites history.
+   const stored = session.childHistory().find((h) => h.spawnId === original.spawnId);
+   expect(stored?.status).toBe("timedOut");
+ });
+
+it("refuses a running and a cancelled child", async () => {
+stubHangingProvider();
+const session = makeSession();
+
+const running = session.spawn("coder", "hang forever");
+const idsBefore = session.childHistory().map((entry) => entry.spawnId);
+
+expect(() => session.retrySpawn(running.spawnId)).toThrow(
+`Only a timed out or failed child can be retried: ${running.spawnId} is running`,
+);
+expect(session.childHistory().map((entry) => entry.spawnId)).toEqual(idsBefore);
+
+session.cancelSpawn(running.spawnId);
+await session.waitSpawn(running.spawnId);
+
+expect(() => session.retrySpawn(running.spawnId)).toThrow(
+`Only a timed out or failed child can be retried: ${running.spawnId} is cancelled`,
+);
+// Neither refusal launched anything: the history is still the same children,
+// which comparing ids says and comparing only the length would not.
+expect(session.childHistory().map((entry) => entry.spawnId)).toEqual(idsBefore);
+});
+
+ it("refuses an unknown spawn id", () => {
+   const session = makeSession();
+
+   expect(() => session.retrySpawn("spawn-missing")).toThrow("Unknown spawn: spawn-missing");
+   expect(session.childHistory()).toEqual([]);
+ });
+
+ // The prompt is the whole reason a retry survives a restart: it is not
+ // rebuilt from anything the caller passes, it is read back from the record.
+ it("retries a timed out child restored from a previous run", async () => {
+   stubProvider("child answer");
+   const session = makeSession();
+
+   session.store.load = vi.fn(() => ({
+     id: "session-1",
+     createdAt: new Date(0).toISOString(),
+     updatedAt: new Date(0).toISOString(),
+     provider: "openai",
+     model: "model",
+     agentId: "default",
+     history: [],
+     spawns: [
+       {
+         spawnId: "spawn-old",
+         sessionId: "session-1",
+         agentId: "coder",
+         prompt: "implement the persisted plan",
+         status: "timedOut" as const,
+         startedAt: new Date(0).toISOString(),
+         finishedAt: new Date(1).toISOString(),
+         error: "Spawn timed out",
+       },
+     ],
+   })) as unknown as typeof session.store.load;
+
+   await expect(session.load("session-1")).resolves.toBe(true);
+
+   const retry = session.retrySpawn("spawn-old");
+
+   expect(retry).toMatchObject({
+     agentId: "coder",
+     prompt: "implement the persisted plan",
+     retriedFrom: "spawn-old",
+   });
+
+   await session.waitSpawn(retry.spawnId);
+   expect(session.childHistory().map((h) => h.spawnId)).toContain(retry.spawnId);
+ });
+
+// The hint is the only thing the parent can act on after a failure, and a
+// done or cancelled child must not advertise a retry that does not exist.
+it("adds the retry hint to a failed child message", async () => {
+const session = makeSession();
+const format = (
+session as unknown as { formatSpawnResult: (handle: SpawnHandle) => string }
+).formatSpawnResult.bind(session);
+
+const base = {
+sessionId: "session-1",
+agentId: "coder",
+prompt: "do the thing",
+startedAt: new Date(0).toISOString(),
+};
+
+const failed = format({ ...base, spawnId: "spawn-1", status: "error", error: "provider down" });
+expect(failed).toBe(
+[
+"[spawn spawn-1 · coder · error] provider down",
+retryHint({ ...base, spawnId: "spawn-1", status: "error" }),
+].join("\n"),
+);
+
+const timedOut = format({
+...base,
+spawnId: "spawn-2",
+status: "timedOut",
+error: "Spawn timed out",
+});
+expect(timedOut).toBe(
+[
+"[spawn spawn-2 · coder · timedOut] Spawn timed out",
+retryHint({ ...base, spawnId: "spawn-2", status: "timedOut" }),
+].join("\n"),
+);
+
+// Done and cancelled are pinned byte for byte: they must keep their original
+// shape, with no hint and no extra blank line.
+const done = format({ ...base, spawnId: "spawn-3", status: "done", result: "ok" });
+expect(done).toBe(["[spawn spawn-3 · coder · done]", "ok"].join("\n"));
+
+const cancelled = format({
+...base,
+spawnId: "spawn-4",
+status: "cancelled",
+summary: CANCELLED_SUMMARY,
+});
+expect(cancelled).toBe(`[spawn spawn-4 · coder · cancelled] ${CANCELLED_SUMMARY}`);
+});
+
+// The prompt the child really received: composing is what the runner does, so
+// the assertion is on the history the provider was called with.
+// The prompt is the user message of the child's FIRST turn: later turns carry
+// no user message of their own, so the last call is not where to look.
+const receivedPrompt = (chat: { mock: { calls: unknown[][] } }): unknown => {
+if (!chat.mock.calls.length) throw new Error("the child never reached the provider");
+const history = (chat.mock.calls.at(-1)?.[0] ?? []) as Array<{ role: string; content: string }>;
+return history.filter((message) => message.role === "user").at(0)?.content;
+};
+
+// Every block is optional and independent: a missing or blank one is absent
+// from the composition, never an empty paragraph, so no combination leaves a
+// stray "\n\n" behind.
+it("composes the child prompt from every combination", async () => {
+const cases = [
+{ options: {}, expected: "do the thing" },
+{ options: { guidance: "where" }, expected: "where\n\ndo the thing" },
+{ options: { context: "what" }, expected: "what\n\ndo the thing" },
+{ options: { guidance: "where", context: "what" }, expected: "where\n\nwhat\n\ndo the thing" },
+{ options: { guidance: "\n \n", context: "" }, expected: "do the thing" },
+];
+
+for (const { options, expected } of cases) {
+const chat = stubProvider("ok");
+const session = makeSession();
+const handle = session.spawn("coder", "do the thing", options);
+await session.waitSpawn(handle.spawnId);
+
+expect(receivedPrompt(chat)).toBe(expected);
+vi.restoreAllMocks();
+}
+});
+
+// The default orientation is a default, not a fixed text: a caller that knows
+// better hands its own guidance and the original text never reaches the child.
+it("lets the caller override the default guidance", async () => {
+const chat = stubProvider("ok");
+const session = makeSession();
+const original = session.spawn("coder", "do the thing");
+await session.waitSpawn(original.spawnId);
+session.spawnHistory = session
+.childHistory()
+.map((entry) => ({ ...entry, status: "timedOut" as const }));
+
+const retry = session.retrySpawn(original.spawnId, { guidance: "X" });
+await session.waitSpawn(retry.spawnId);
+
+expect(receivedPrompt(chat)).toBe("X\n\ndo the thing");
+expect(receivedPrompt(chat)).not.toContain("Este es un reintento");
+});
+
+// A retry is the same task, so it inherits the context the original was
+// launched with; only an explicit override replaces it.
+it("inherits the context of the original child", async () => {
+// A fresh stub per retry: each child call opens its own provider, so the
+// latest chat spy is the one that saw the prompt of the latest retry.
+stubProvider("ok");
+const session = makeSession();
+const original = session.spawn("coder", "do the thing", { context: "shared ctx" });
+await session.waitSpawn(original.spawnId);
+session.spawnHistory = session
+.childHistory()
+.map((entry) => ({ ...entry, status: "timedOut" as const }));
+
+const chat = stubProvider("ok");
+const inherited = session.retrySpawn(original.spawnId);
+await session.waitSpawn(inherited.spawnId);
+// The default guidance is built from what the retry sees: the settled
+// original with its log, so the expected text is derived, not copied.
+const guidance = DEFAULT_RETRY_GUIDANCE(
+session.childHistory().find((entry) => entry.spawnId === original.spawnId)!,
+);
+
+expect(receivedPrompt(chat)).toBe(`${guidance}\n\nshared ctx\n\ndo the thing`);
+
+const overrideChat = stubProvider("ok");
+const overridden = session.retrySpawn(original.spawnId, { context: "new ctx" });
+await session.waitSpawn(overridden.spawnId);
+
+expect(receivedPrompt(overrideChat)).toBe(`${guidance}\n\nnew ctx\n\ndo the thing`);
+expect(receivedPrompt(overrideChat)).not.toContain("shared ctx");
+});
+
+// A retry of a retry stands on the first retry, not on the original: the
+// chain is what tells the child where the last attempt left off.
+it("chains a retry of a retry", async () => {
+const chat = stubProvider("ok");
+const session = makeSession();
+const original = session.spawn("coder", "do the thing");
+await session.waitSpawn(original.spawnId);
+session.spawnHistory = session
+.childHistory()
+.map((entry) => ({ ...entry, status: "timedOut" as const }));
+
+const first = session.retrySpawn(original.spawnId);
+await session.waitSpawn(first.spawnId);
+session.spawnHistory = session
+.childHistory()
+.map((entry) => (entry.spawnId === first.spawnId ? { ...entry, status: "timedOut" as const } : entry));
+
+const second = session.retrySpawn(first.spawnId);
+await session.waitSpawn(second.spawnId);
+
+expect(second.retriedFrom).toBe(first.spawnId);
+expect(receivedPrompt(chat)).toContain(`Este es un reintento del hijo ${first.spawnId}`);
+expect(receivedPrompt(chat)).not.toContain(`reintento del hijo ${original.spawnId}`);
+});
+
+// A disabled session refuses the retry before launching anything, with the
+// same message spawn() uses: retrying is spawning, so it obeys the same gate.
+it("refuses the retry when spawning is disabled", async () => {
+stubProvider("ok");
+const session = makeSession();
+const original = session.spawn("coder", "do the thing");
+await session.waitSpawn(original.spawnId);
+const timedOut = { ...session.childHistory()[0], status: "timedOut" as const };
+session.spawnHistory = session
+.childHistory()
+.map((entry) => (entry.spawnId === timedOut.spawnId ? timedOut : entry));
+const idsBefore = session.childHistory().map((entry) => entry.spawnId);
+
+session.config = makeConfig({ ...retryConfig, sessions: { spawnEnabled: false } });
+
+expect(() => session.retrySpawn(original.spawnId)).toThrow(
+"Spawning is disabled (sessions.spawnEnabled = false)",
+);
+expect(session.childHistory().map((entry) => entry.spawnId)).toEqual(idsBefore);
+});
+
+// A done child needs nothing and a running one has not finished: both refuse
+// without launching, which the ids prove and a length check would not.
+it("does not launch anything when the status is not retryable", async () => {
+const chat = stubProvider("ok");
+const session = makeSession();
+const original = session.spawn("coder", "do the thing");
+await session.waitSpawn(original.spawnId);
+const idsBefore = session.childHistory().map((entry) => entry.spawnId);
+const callsBefore = chat.mock.calls.length;
+
+expect(() => session.retrySpawn(original.spawnId)).toThrow(
+`Only a timed out or failed child can be retried: ${original.spawnId} is done`,
+);
+expect(session.childHistory().map((entry) => entry.spawnId)).toEqual(idsBefore);
+expect(chat.mock.calls.length).toBe(callsBefore);
+});
+
+
+ // A retry is a child like any other for delivery: each one hands its report
+ // to the parent exactly once, however many times it was retried.
+ it("delivers the retry child report on its own, once", async () => {
+   stubProvider("child answer");
+   const session = makeSession();
+
+   const original = session.spawn("coder", "do the thing");
+   await session.waitSpawn(original.spawnId);
+session.spawnHistory = session
+.childHistory()
+.map((entry) => ({ ...entry, status: "timedOut" as const }));
+
+   const first = session.retrySpawn(original.spawnId);
+   await session.waitSpawn(first.spawnId);
+   session.spawnHistory = session.childHistory().map((entry) =>
+     entry.spawnId === first.spawnId ? { ...entry, status: "timedOut" as const } : entry,
+   );
+
+   const second = session.retrySpawn(first.spawnId);
+   await session.waitSpawn(second.spawnId);
+
+   await parentTurn(session);
+
+   const delivered = session.history
+     .filter((message) => message.role === "system")
+     .map((message) => message.content)
+     .filter((content) => content.startsWith("[spawn "));
+
+   expect(delivered).toHaveLength(3);
+   expect(delivered.filter((text) => text.includes(`[spawn ${second.spawnId} `))).toHaveLength(
+     1,
+   );
+ });
+});
+
 describe("SessionManager spawn report artifacts", () => {
   const workspace = mkdtempSync(join(tmpdir(), "harness-artifacts-"));
 
@@ -3025,17 +3481,74 @@ describe("SessionManager spawn report artifacts", () => {
     expect(existsSync(artifactPath(session, spawned.spawnId))).toBe(false);
   });
 
-  it("a child error longer than the cap also leaves an artifact", () => {
-    const session = makeSession();
-    const error = "provider exploded ".repeat(200);
-    const handle = handleWith({ sessionId: session.sessionId, status: "error", error });
-    const message = formatter(session)(handle);
-    const path = artifactPath(session, handle.spawnId);
+it("a child error longer than the cap also leaves an artifact", () => {
+const session = makeSession();
+const error = "provider exploded ".repeat(200);
+const handle = handleWith({ sessionId: session.sessionId, status: "error", error });
+const message = formatter(session)(handle);
+const path = artifactPath(session, handle.spawnId);
 
-    expect(message.startsWith(`[spawn ${handle.spawnId} · coder · error]\n`)).toBe(true);
-    expect(message).toContain(fullReportLine(error.length, path));
-    expect(readFileSync(path, "utf8")).toBe(error);
-  });
+expect(message.startsWith(`[spawn ${handle.spawnId} · coder · error]\n`)).toBe(true);
+expect(message).toContain(fullReportLine(error.length, path));
+expect(readFileSync(path, "utf8")).toBe(error);
+// The hint closes the message of the artifact branch too, exactly once: this
+// is the case a deleted push would leave green without any assertion.
+expect(message.split("\n").at(-1)).toBe(
+retryHint({ sessionId: session.sessionId, agentId: "coder", prompt: "do the thing", startedAt: new Date(0).toISOString(), spawnId: handle.spawnId, status: "error" }),
+);
+expect((message.match(/Puedes relanzarlo con \/retry /g) ?? []).length).toBe(1);
+});
+
+// The hint is pushed LAST once the log lines are in, so it closes the message:
+// a parent reading the end of the delivery finds the one line it can act on.
+it("places the retry hint after the log of a timed out child", () => {
+const session = makeSession();
+const handle = handleWith({
+sessionId: session.sessionId,
+status: "timedOut",
+error: "Spawn timed out",
+logPath: join(workspace, "spawn-1.log"),
+});
+const message = formatter(session)(handle);
+const hint = retryHint({ ...handle, status: "timedOut" });
+
+expect(message).toBe(
+[
+`[spawn ${handle.spawnId} · coder · timedOut] Spawn timed out`,
+`Log del hijo: ${handle.logPath}`,
+ARTIFACT_INSTRUCTION,
+hint,
+].join("\n"),
+);
+});
+
+it("keeps the retry hint in the artifact branch, exactly once", () => {
+const session = makeSession({ sessions: { childResultMaxChars: 200 } });
+const error = "provider exploded ".repeat(200);
+const handle = handleWith({ sessionId: session.sessionId, status: "error", error });
+const message = formatter(session)(handle);
+const hint = retryHint({ ...handle, status: "error" });
+
+expect(error.length).toBeGreaterThan(200);
+expect(message.endsWith(`\n${hint}`)).toBe(true);
+expect((message.match(/Puedes relanzarlo con \/retry /g) ?? []).length).toBe(1);
+});
+
+it("done and cancelled messages stay byte for byte", () => {
+const session = makeSession();
+const handle = handleWith({ sessionId: session.sessionId, result: "all good" });
+
+expect(formatter(session)(handle)).toBe(`[spawn ${handle.spawnId} · coder · done]\nall good`);
+
+const cancelled = handleWith({
+sessionId: session.sessionId,
+status: "cancelled",
+summary: CANCELLED_SUMMARY,
+});
+expect(formatter(session)(cancelled)).toBe(
+`[spawn ${cancelled.spawnId} · coder · cancelled] ${CANCELLED_SUMMARY}`,
+);
+});
 });
 
 // The UI repaints the transcript from core, so what counts as conversation

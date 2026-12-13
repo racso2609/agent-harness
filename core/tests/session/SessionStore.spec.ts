@@ -222,4 +222,37 @@ describe("SessionStore", () => {
       "Session record is corrupt; trying backup",
     );
   });
+// retriedFrom and context are additive: a record written before them simply
+// lacks the keys, which reads as "launched by hand". No version bump, exactly
+// like the other optional handle fields.
+it("round-trips a handle with retriedFrom", () => {
+const { dir, store } = makeStore();
+store.save({
+...baseRecord(),
+spawns: [
+{
+spawnId: "spawn-2",
+sessionId: "session-1",
+agentId: "coder",
+prompt: "implement",
+status: "done",
+startedAt: "2026-01-01T00:02:00.000Z",
+finishedAt: "2026-01-01T00:02:05.000Z",
+retriedFrom: "spawn-1",
+guidance: "resume from step 2",
+context: "what the parent already knew",
+},
+],
+});
+
+const raw = JSON.parse(fs.readFileSync(path.join(dir, "session-1.json"), "utf8"));
+
+expect(raw.version).toBe(4);
+const loaded = store.load("session-1");
+expect(loaded?.spawns?.[0]).toMatchObject({
+retriedFrom: "spawn-1",
+guidance: "resume from step 2",
+context: "what the parent already knew",
+});
+});
 });

@@ -19,6 +19,7 @@ export type {
 } from "./configuration";
 export { SessionStore } from "./session/SessionStore";
 export { SessionManager } from "./session/SessionManager";
+export { DEFAULT_RETRY_GUIDANCE, retryable } from "./session/spawn";
 export {
   createMemoryProvider,
   HttpMemoryProvider,
@@ -36,6 +37,7 @@ export type {
   SpawnEvent,
   SpawnEventListener,
   SpawnOptions,
+RetrySpawnOptions,
 } from "./contract";
 export type { AgentApproval, AgentDefinition, AgentSummary } from "./agents";
 export type { SessionRecord } from "./session/SessionStore";

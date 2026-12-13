@@ -54,6 +54,21 @@ export interface SpawnHandle {
   // settlement, so pollSpawn, waitSpawn, listSpawns, collectSpawns and the
   // `settled` event all carry it once the child is done.
   resultChars?: number;
+  // Orientation the child was launched with, prepended to its prompt. Kept on
+  // the handle because a retry is built from a settled handle: without it, a
+  // second retry would forget where the first one was told to resume from.
+  guidance?: string;
+// Context the child was launched with, kept for the same reason as guidance:
+// a retry inherits it. It is the "what the parent already knew" half, next to
+// the guidance telling it where to pick up. It is parent input and may hold
+// details of the work, and it travels with the handle into
+// SessionRecord.spawns on purpose: without it a cold retry inherits nothing.
+context?: string;
+  // spawnId of the child this one retries. Absent on a child launched by hand,
+  // which is what tells a retry apart from fresh work in the history. The
+  // retried child is never touched: it stays in the history with its own final
+  // status, and this link is the only thing joining the two.
+  retriedFrom?: string;
 }
 
 // Runs one child to completion. Injected so the manager stays decoupled from
@@ -64,6 +79,10 @@ export type SpawnRunner = (options: {
   agentId: string;
   prompt: string;
   context?: string;
+  // Where to resume. Separate from context on purpose ("what the parent already
+  // knows" vs "where to pick up"); the runner composes them, so the wording of
+  // that composition lives in one place instead of in every caller.
+  guidance?: string;
   signal: AbortSignal;
   logPath?: string;
 }) => Promise<AgentResponse>;
@@ -128,6 +147,35 @@ export const outcomeText = (value: string | undefined, fallback: string) =>
 // Summary carried by a cancelled handle. It is a fixed literal on purpose:
 // the cancellation is not the child's output, so summarize() never derives it.
 export const CANCELLED_SUMMARY = "cancelled by the user";
+
+// Statuses a child can be retried from. Only a timeout and a failure qualify:
+// a "running" child has not finished, so relaunching it would duplicate work
+// that may still succeed; a "done" child needs no retry; and a "cancelled" one
+// is a gesture of the user, so offering to relaunch it would contradict the
+// decision they already took.
+export const retryable = (status: SpawnStatus): boolean =>
+status === "timedOut" || status === "error";
+
+// Default orientation for a retry, handed to the child ahead of the original
+// prompt. The retried child died and left nothing useful but its log, so the
+// retry must be told not to start over: repeating the work is the failure mode
+// this text exists to prevent. A scope that did not fit in one child is told
+// to be cut down, because relaunching it unchanged is the most likely way to
+// time out again. It names the child it stands on, how that one ended and
+// where its log is, so the retry can pick the work up instead of guessing.
+export const DEFAULT_RETRY_GUIDANCE = (handle: {
+spawnId: string;
+status: SpawnStatus;
+logPath?: string;
+}): string => {
+const logClause = handle.logPath ? ` (su log está en ${handle.logPath})` : "";
+
+return (
+`Este es un reintento del hijo ${handle.spawnId}, que terminó como ${handle.status}${logClause}. ` +
+"Da por hecho lo que ese hijo ya logró: no repitas ese trabajo, apóyate en su log y sigue desde ahí. " +
+"Si el alcance era demasiado grande, entrega primero lo que quepa."
+);
+};
 
 // Internal abort reasons. They are the only way the settlement point can tell
 // why a child was aborted, which is what decides its final status. Not
@@ -195,6 +243,8 @@ class SpawnManager {
     sessionId: string;
     prompt: string;
     context?: string;
+     guidance?: string;
+     retriedFrom?: string;
   }): SpawnHandle {
     const spawnId = `spawn-${this.idFactory()}`;
     let logPath: string | undefined;
@@ -212,13 +262,16 @@ class SpawnManager {
       status: "running",
       startedAt: new Date().toISOString(),
       logPath,
+      context: input.context,
+      guidance: input.guidance,
+      retriedFrom: input.retriedFrom,
       controller: new AbortController(),
       promise: Promise.resolve(),
       terminal: false,
     };
     this.jobs.set(spawnId, job);
 
-    job.promise = this.enqueue(() => this.run(job, input.context));
+    job.promise = this.enqueue(() => this.run(job));
     this.emit({ type: "started", handle: this.snapshot(job) });
     return this.snapshot(job);
   }
@@ -293,7 +346,7 @@ class SpawnManager {
   }
 
   // Executes the child, capturing result/error and applying the timeout.
-  protected async run(job: SpawnJob, context?: string) {
+  protected async run(job: SpawnJob) {
     const timer = this.startTimeout(job);
     let outcome: "done" | "error" = "done";
 
@@ -303,8 +356,9 @@ class SpawnManager {
         sessionId: job.sessionId,
         agentId: job.agentId,
         prompt: job.prompt,
-        context,
+        context: job.context,
         signal: job.controller.signal,
+        guidance: job.guidance,
         logPath: job.logPath,
       });
       job.result = response.text;
@@ -413,6 +467,9 @@ class SpawnManager {
       durationMs: job.durationMs,
       cancelRequestedAt: job.cancelRequestedAt,
       resultChars: job.resultChars,
+      guidance: job.guidance,
+context: job.context,
+      retriedFrom: job.retriedFrom,
     };
   }
 }
