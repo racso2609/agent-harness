@@ -2076,8 +2076,9 @@ class SessionManagerImpl implements SessionManager {
       const model = provider.getModel();
       return provider.listModels().find((entry) => entry.id === model || entry.name === model)
         ?.capabilities;
-    } catch {
-      return undefined;
+	} catch (err) {
+		logger.debug({ err }, "capabilities unavailable, treating the model as chat");
+		return undefined;
     }
   }
 

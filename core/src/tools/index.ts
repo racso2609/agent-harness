@@ -134,9 +134,10 @@ export const createToolRegistry = (
   ];
 
   // One source for the names a remote tool must not take: every native name,
-  // including the ones this agent did not ask for. generate_image is listed even
-  // when the active model does not offer it, to reserve the name by clarity; the
-  // mcp__ prefix already makes a collision impossible.
+// including the ones this agent did not ask for. generate_image is listed by
+// hand because it never goes into `all`: it depends on the active model, so the
+// lookup filter below cannot see it. Without this entry a remote server could
+// expose an unprefixed generate_image and compete for the name.
   const nativeNames = new Set([...all.map((tool) => tool.name), "generate_image"]);
 
   const offered =
