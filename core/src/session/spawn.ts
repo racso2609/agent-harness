@@ -58,12 +58,12 @@ export interface SpawnHandle {
   // the handle because a retry is built from a settled handle: without it, a
   // second retry would forget where the first one was told to resume from.
   guidance?: string;
-// Context the child was launched with, kept for the same reason as guidance:
-// a retry inherits it. It is the "what the parent already knew" half, next to
-// the guidance telling it where to pick up. It is parent input and may hold
-// details of the work, and it travels with the handle into
-// SessionRecord.spawns on purpose: without it a cold retry inherits nothing.
-context?: string;
+  // Context the child was launched with, kept for the same reason as guidance:
+  // a retry inherits it. It is the "what the parent already knew" half, next to
+  // the guidance telling it where to pick up. It is parent input and may hold
+  // details of the work, and it travels with the handle into
+  // SessionRecord.spawns on purpose: without it a cold retry inherits nothing.
+  context?: string;
   // spawnId of the child this one retries. Absent on a child launched by hand,
   // which is what tells a retry apart from fresh work in the history. The
   // retried child is never touched: it stays in the history with its own final
@@ -154,7 +154,7 @@ export const CANCELLED_SUMMARY = "cancelled by the user";
 // is a gesture of the user, so offering to relaunch it would contradict the
 // decision they already took.
 export const retryable = (status: SpawnStatus): boolean =>
-status === "timedOut" || status === "error";
+  status === "timedOut" || status === "error";
 
 // Default orientation for a retry, handed to the child ahead of the original
 // prompt. The retried child died and left nothing useful but its log, so the
@@ -164,17 +164,17 @@ status === "timedOut" || status === "error";
 // time out again. It names the child it stands on, how that one ended and
 // where its log is, so the retry can pick the work up instead of guessing.
 export const DEFAULT_RETRY_GUIDANCE = (handle: {
-spawnId: string;
-status: SpawnStatus;
-logPath?: string;
+  spawnId: string;
+  status: SpawnStatus;
+  logPath?: string;
 }): string => {
-const logClause = handle.logPath ? ` (su log está en ${handle.logPath})` : "";
+  const logClause = handle.logPath ? ` (su log está en ${handle.logPath})` : "";
 
-return (
-`Este es un reintento del hijo ${handle.spawnId}, que terminó como ${handle.status}${logClause}. ` +
-"Da por hecho lo que ese hijo ya logró: no repitas ese trabajo, apóyate en su log y sigue desde ahí. " +
-"Si el alcance era demasiado grande, entrega primero lo que quepa."
-);
+  return (
+    `Este es un reintento del hijo ${handle.spawnId}, que terminó como ${handle.status}${logClause}. ` +
+    "Da por hecho lo que ese hijo ya logró: no repitas ese trabajo, apóyate en su log y sigue desde ahí. " +
+    "Si el alcance era demasiado grande, entrega primero lo que quepa."
+  );
 };
 
 // Internal abort reasons. They are the only way the settlement point can tell
@@ -243,8 +243,8 @@ class SpawnManager {
     sessionId: string;
     prompt: string;
     context?: string;
-     guidance?: string;
-     retriedFrom?: string;
+    guidance?: string;
+    retriedFrom?: string;
   }): SpawnHandle {
     const spawnId = `spawn-${this.idFactory()}`;
     let logPath: string | undefined;
@@ -468,7 +468,7 @@ class SpawnManager {
       cancelRequestedAt: job.cancelRequestedAt,
       resultChars: job.resultChars,
       guidance: job.guidance,
-context: job.context,
+      context: job.context,
       retriedFrom: job.retriedFrom,
     };
   }

@@ -579,102 +579,102 @@ describe("SpawnManager", () => {
 
     expect(settled?.status).toBe("done");
   });
-// The retry link and the guidance are the two things a retry adds to an
-// ordinary spawn. They travel on the handle because the retried child is
-// history: a second retry rebuilds itself from this handle, so a guidance or
-// link that lived only in memory would be lost on /resume.
-it("keeps the retry link and the guidance on the settled handle", async () => {
- const runner = vi.fn(async () => ({ text: "ok" }));
- const manager = makeManager(runner);
+  // The retry link and the guidance are the two things a retry adds to an
+  // ordinary spawn. They travel on the handle because the retried child is
+  // history: a second retry rebuilds itself from this handle, so a guidance or
+  // link that lived only in memory would be lost on /resume.
+  it("keeps the retry link and the guidance on the settled handle", async () => {
+    const runner = vi.fn(async () => ({ text: "ok" }));
+    const manager = makeManager(runner);
 
- const handle = manager.spawn({
- agentId: "coder",
- sessionId: "s",
- prompt: "the task",
- guidance: "resume from step 2",
- retriedFrom: "spawn-old",
- });
+    const handle = manager.spawn({
+      agentId: "coder",
+      sessionId: "s",
+      prompt: "the task",
+      guidance: "resume from step 2",
+      retriedFrom: "spawn-old",
+    });
 
- expect(handle).toMatchObject({
- guidance: "resume from step 2",
- retriedFrom: "spawn-old",
- });
+    expect(handle).toMatchObject({
+      guidance: "resume from step 2",
+      retriedFrom: "spawn-old",
+    });
 
- await manager.wait(handle.spawnId);
+    await manager.wait(handle.spawnId);
 
- // The runner receives the guidance as its own field: composing the prompt is
- // its job, so the manager must not pre-join it here.
- expect(runner).toHaveBeenCalledWith(
- expect.objectContaining({ guidance: "resume from step 2", prompt: "the task" }),
- );
- const settled = manager.poll(handle.spawnId);
- expect(settled).toMatchObject({ retriedFrom: "spawn-old", status: "done" });
-});
+    // The runner receives the guidance as its own field: composing the prompt is
+    // its job, so the manager must not pre-join it here.
+    expect(runner).toHaveBeenCalledWith(
+      expect.objectContaining({ guidance: "resume from step 2", prompt: "the task" }),
+    );
+    const settled = manager.poll(handle.spawnId);
+    expect(settled).toMatchObject({ retriedFrom: "spawn-old", status: "done" });
+  });
 
-// A retry is a spawn like any other: it queues behind the same concurrency
-// limit instead of jumping ahead because of its link to another child.
-it("treats a child with retriedFrom as an ordinary job", async () => {
- const gates = [deferred(), deferred()];
- const started: string[] = [];
+  // A retry is a spawn like any other: it queues behind the same concurrency
+  // limit instead of jumping ahead because of its link to another child.
+  it("treats a child with retriedFrom as an ordinary job", async () => {
+    const gates = [deferred(), deferred()];
+    const started: string[] = [];
 
- const manager = makeManager(
- async ({ spawnId }) => {
- const index = started.length;
- started.push(spawnId);
- await gates[index]?.promise;
- return { text: spawnId };
- },
- { maxChildren: 1 },
- );
+    const manager = makeManager(
+      async ({ spawnId }) => {
+        const index = started.length;
+        started.push(spawnId);
+        await gates[index]?.promise;
+        return { text: spawnId };
+      },
+      { maxChildren: 1 },
+    );
 
- const first = manager.spawn({ agentId: "coder", sessionId: "s", prompt: "one" });
- const retry = manager.spawn({
- agentId: "coder",
- sessionId: "s",
- prompt: "one",
- retriedFrom: first.spawnId,
- });
+    const first = manager.spawn({ agentId: "coder", sessionId: "s", prompt: "one" });
+    const retry = manager.spawn({
+      agentId: "coder",
+      sessionId: "s",
+      prompt: "one",
+      retriedFrom: first.spawnId,
+    });
 
- await Promise.resolve();
- expect(started).toEqual([first.spawnId]);
+    await Promise.resolve();
+    expect(started).toEqual([first.spawnId]);
 
- gates[0].resolve();
- await new Promise((r) => setTimeout(r, 0));
- expect(started).toEqual([first.spawnId, retry.spawnId]);
+    gates[0].resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(started).toEqual([first.spawnId, retry.spawnId]);
 
- gates[1].resolve();
- await manager.collect();
-});
+    gates[1].resolve();
+    await manager.collect();
+  });
 
-// The matrix is spelled out, not derived, so a new status has to be a
-// deliberate decision about whether it can be retried.
-it("offers a retry only for timedOut and error", () => {
- expect(retryable("timedOut")).toBe(true);
- expect(retryable("error")).toBe(true);
- expect(retryable("running")).toBe(false);
- expect(retryable("done")).toBe(false);
- expect(retryable("cancelled")).toBe(false);
-});
+  // The matrix is spelled out, not derived, so a new status has to be a
+  // deliberate decision about whether it can be retried.
+  it("offers a retry only for timedOut and error", () => {
+    expect(retryable("timedOut")).toBe(true);
+    expect(retryable("error")).toBe(true);
+    expect(retryable("running")).toBe(false);
+    expect(retryable("done")).toBe(false);
+    expect(retryable("cancelled")).toBe(false);
+  });
 
-// The log is the only thing a retried child leaves behind, so the default
-// orientation has to name it exactly when it exists and stay silent about it
-// when it does not, instead of announcing a path that was never written.
-it("describes the default guidance with the log path when there is one", () => {
- const withLog = DEFAULT_RETRY_GUIDANCE({
- spawnId: "spawn-7",
- status: "timedOut",
- logPath: "/tmp/child.log",
- });
+  // The log is the only thing a retried child leaves behind, so the default
+  // orientation has to name it exactly when it exists and stay silent about it
+  // when it does not, instead of announcing a path that was never written.
+  it("describes the default guidance with the log path when there is one", () => {
+    const withLog = DEFAULT_RETRY_GUIDANCE({
+      spawnId: "spawn-7",
+      status: "timedOut",
+      logPath: "/tmp/child.log",
+    });
 
- expect(withLog).toContain("spawn-7");
- expect(withLog).toContain("timedOut");
- expect(withLog).toContain("/tmp/child.log");
- expect(withLog).toContain("(su log está en /tmp/child.log)");
+    expect(withLog).toContain("spawn-7");
+    expect(withLog).toContain("timedOut");
+    expect(withLog).toContain("/tmp/child.log");
+    expect(withLog).toContain("(su log está en /tmp/child.log)");
 
- const withoutLog = DEFAULT_RETRY_GUIDANCE({ spawnId: "spawn-7", status: "error" });
+    const withoutLog = DEFAULT_RETRY_GUIDANCE({ spawnId: "spawn-7", status: "error" });
 
- expect(withoutLog).toContain("spawn-7");
- expect(withoutLog).toContain("error");
- expect(withoutLog).not.toContain("(su log");
-});
+    expect(withoutLog).toContain("spawn-7");
+    expect(withoutLog).toContain("error");
+    expect(withoutLog).not.toContain("(su log");
+  });
 });

@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  DEFAULT_RETRY_GUIDANCE,
-  retryable,
-} from "../../src/index";
+import { DEFAULT_RETRY_GUIDANCE, retryable } from "../../src/index";
 import type {
   IHarness,
   RetrySpawnOptions,
@@ -61,31 +58,29 @@ describe("spawn contract surface", () => {
     expect(event.handle.finishedAt).toBeUndefined();
   });
 
-// retrySpawn and the guidance option are part of the public surface: the CLI
-// reaches them through the package entrypoint. This case fails to typecheck if
-// either re-export is dropped, which is the whole point of the file.
-it("exposes retrySpawn and the guidance option", () => {
-  // Typed through the interface, so a wrong signature breaks the build here
-  // and not in the CLI that calls it.
-  const retrySpawn: IHarness["retrySpawn"] = (spawnId, options) => ({
-    spawnId,
-    sessionId: "session-1",
-    agentId: "coder",
-    prompt: "implement the plan",
-    status: "running",
-    startedAt: new Date(0).toISOString(),
-    guidance: options?.guidance,
-  });
-  const options: SpawnOptions = { context: "ctx", guidance: "resume here" };
-  const retry: RetrySpawnOptions = { guidance: "resume here" };
-  const handle = retrySpawn("spawn-2", retry);
+  // retrySpawn and the guidance option are part of the public surface: the CLI
+  // reaches them through the package entrypoint. This case fails to typecheck if
+  // either re-export is dropped, which is the whole point of the file.
+  it("exposes retrySpawn and the guidance option", () => {
+    // Typed through the interface, so a wrong signature breaks the build here
+    // and not in the CLI that calls it.
+    const retrySpawn: IHarness["retrySpawn"] = (spawnId, options) => ({
+      spawnId,
+      sessionId: "session-1",
+      agentId: "coder",
+      prompt: "implement the plan",
+      status: "running",
+      startedAt: new Date(0).toISOString(),
+      guidance: options?.guidance,
+    });
+    const options: SpawnOptions = { context: "ctx", guidance: "resume here" };
+    const retry: RetrySpawnOptions = { guidance: "resume here" };
+    const handle = retrySpawn("spawn-2", retry);
 
-  expect(handle.guidance).toBe("resume here");
-  expect(options.guidance).toBe("resume here");
-  expect(DEFAULT_RETRY_GUIDANCE({ spawnId: "spawn-1", status: "timedOut" })).toContain(
-    "spawn-1",
-  );
-  expect(retryable("timedOut")).toBe(true);
-  expect(retryable("done")).toBe(false);
-});
+    expect(handle.guidance).toBe("resume here");
+    expect(options.guidance).toBe("resume here");
+    expect(DEFAULT_RETRY_GUIDANCE({ spawnId: "spawn-1", status: "timedOut" })).toContain("spawn-1");
+    expect(retryable("timedOut")).toBe(true);
+    expect(retryable("done")).toBe(false);
+  });
 });

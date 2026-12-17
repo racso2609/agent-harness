@@ -37,7 +37,7 @@ export type {
   SpawnEvent,
   SpawnEventListener,
   SpawnOptions,
-RetrySpawnOptions,
+  RetrySpawnOptions,
 } from "./contract";
 export type { AgentApproval, AgentDefinition, AgentSummary } from "./agents";
 export type { SessionRecord } from "./session/SessionStore";

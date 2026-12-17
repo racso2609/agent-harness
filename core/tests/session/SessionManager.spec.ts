@@ -2527,12 +2527,6 @@ describe("SessionManager retry", () => {
    await session.ask(prompt);
  };
 
- const deliveredFor = (session: ReturnType<typeof makeSession>, spawnId: string): string[] =>
-   session.history
-     .filter((message) => message.role === "system")
-     .map((message) => message.content)
-     .filter((content) => content.includes(`[spawn ${spawnId} `));
-
  // A child that runs long enough to be cancelled while it is still running.
  const stubHangingProvider = () => {
    vi.spyOn(OpenAiProvider.prototype, "initialize").mockResolvedValue();
