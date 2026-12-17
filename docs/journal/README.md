@@ -32,6 +32,7 @@ publicada.
 | 2026-12-01 | core/cli | [P1 timeout provider](core/p1-provider-timeout-11.md) | ISSUE-11: timeouts request/stream, HTTP status, AskOptions.signal, SIGINT aborta turno | `553f3c6`                                  |
 | 2026-12-02 | core/cli | [P1 persistencia parcial](core/p1-partial-turn-persistence-14.md) | ISSUE-14: guardado incremental, evento de fallo, auto-compact tras fallo, reparación de tool calls huérfanos | `4c575bd`                                  |
 | 2026-12-04 | core/cli | [P1 log del hijo timeout](core/p1-timeout-child-findings-08.md) | ISSUE-08: log JSONL por spawn, `timedOut` distinto, tools en error/summary, ruta entregada al padre y resume | `ebb6cb7`                                  |
+| 2026-12-17 | core/cli | [P1 retry de hijo](core/p1-spawn-retry.md)                        | `retrySpawn` sobre `childHistory()`, `retryable` (solo `timedOut`/`error`), orientación guidance -> context -> prompt, `/retry [spawnId]` y aviso `/retry` en el cierre fallido | `aefc88e`, `b6e89e0`, `1ace593`            |
 
 ## Releases
 

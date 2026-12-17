@@ -126,9 +126,27 @@ export interface IHarness {
   approveWith(handler: ApprovalHandler): void;
 
   // --- hijos en background ---
-  spawn(agentId: string, prompt: string, options?: { context?: string }): SpawnHandle;
+spawn(agentId: string, prompt: string, options?: { context?: string; guidance?: string }): SpawnHandle;
   pollSpawn(spawnId: string): SpawnHandle | undefined;
   listSpawns(): SpawnHandle[];
+  // Relanza un hijo asentado como un hijo NUEVO, nunca como una resurrección del
+  // viejo: el original no se muta y conserva su status final ("timedOut" o
+  // "error"), su log y su sitio en childHistory(); el handle nuevo apunta a él
+  // con `retriedFrom`. Hereda agente, prompt y el `context` del original, y
+  // antepone una orientación que se compone guidance -> context -> prompt, para
+  // que el hijo sepa de qué hijo viene, cómo terminó y dónde está su log, y no
+  // repita lo ya logrado; sin `options.guidance` la orientación es la estándar
+  // (`DEFAULT_RETRY_GUIDANCE`) y sin `options.context` se hereda el del original.
+  // Solo `timedOut` y `error` cualifican (`retryable`): `running` no ha
+  // terminado, `done` no necesita nada y `cancelled` es un gesto del usuario.
+  // Nada se reintenta solo: lo pide el usuario (/retry) y al padre solo se le
+  // dice que puede pedirlo. Lee childHistory(), así que también funciona sobre
+  // un hijo restaurado por /resume. Lanza para un id desconocido y para un
+  // status no reintentable, y en ese caso no arranca ningún hijo.
+  retrySpawn(spawnId: string, options?: RetrySpawnOptions): SpawnHandle;
+  // Hijos de esta sesión persistidos entre ejecuciones, en orden de lanzamiento
+  // y de solo lectura tras un /resume. Es el historial que lee retrySpawn().
+  childHistory(): SpawnHandle[];
   // Suscripción en vivo a arranque/fin de hijos. Devuelve el unsubscribe.
   // No reenvía eventos pasados: el estado inicial se lee con listSpawns().
   onSpawnEvent(listener: SpawnEventListener): () => void;
@@ -144,6 +162,19 @@ export interface IHarness {
 
 `IHarness` no expone `input`, `select`, `printLogo`, `printImage` ni callbacks de
 render. Todo eso vive en `cli`.
+
+Lo único que un reintento puede cambiar es su orientación y su contexto; el
+resto lo hereda del handle original, para que la tarea no derive entre
+tentativas:
+
+```ts
+export interface RetrySpawnOptions {
+  // Sustituye la orientación estándar construida a partir del handle original.
+  guidance?: string;
+  // Sustituye el contexto que el reintento heredaría.
+  context?: string;
+}
+```
 
 ## `createHarness`
 
