@@ -9,7 +9,8 @@ del TODO todavía: cuando se decida ejecutarlas, el cuerpo se mueve al TODO del 
 que corresponda y el cierre al journal.
 
 Estado: `abierto` salvo 01/02/03 (`96cede6`), 05/06 (`09ddff6`), 08 (`ebb6cb7`),
-09/18 (`e6d4f2c`), 11 (`553f3c6`), 14 (`4c575bd`). Cuerpos en
+09/18 (`e6d4f2c`), 11 (`553f3c6`), 14 (`4c575bd`). Los 23–29 salen del merge de generación de imágenes (`bd96e47`) y del estado del
+tree en esa fecha; todos abiertos. Cuerpos en
 [`docs/journal/`](../journal/README.md).
 Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` = SDK,
 `cli` = cliente de terminal, `both` = contrato compartido.
@@ -38,14 +39,26 @@ Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` =
 | 20  | [Sin watcher ni trabajo en segundo plano](20-watcher-background-jobs.md)                     | both | P1        | `shell.ts:97`, `spawn.ts:273` |
 | 21  | [Sin reparto multiagente de reviews](21-split-multiagente-code-review.md)                    | core | P2        | `SessionManager.ts:1160`      |
 | 22  | [Sin serie temporal de consumo](22-monitoreo-consumo-tokens.md)                              | core | P3        | `history.ts:12`               |
+| 23 | [`generate_image` se instancia en cada lookup](23-generate-image-instanciado-por-lookup.md) | core | P2 | `tools/index.ts:167` |
+| 24 | [Un `imageGeneration` inválido cae a `auto`](24-image-generation-invalido-cae-a-auto.md) | core | P3 | `configuration/index.ts:178` |
+| 25 | [`nativeNames` reserva un nombre con un `continue` muerto](25-nativenames-continue-sin-efecto.md) | core | P3 | `tools/index.ts:154` |
+| 26 | [La tool `generate_image` no tiene spec propio](26-generate-image-sin-spec-propio.md) | core | P2 | `core/tests/tools/` |
+| 27 | [Aprobación de imagen: por prompt o por tool](27-aprobacion-imagen-por-prompt-o-por-tool.md) | core | P2 | `generateImage.ts:34` |
+| 28 | [Provider roto pierde sus tools toda la sesión](28-tools-de-provider-roto-sin-reintento.md) | core | P1 | `ToolRegistry.ts:25` |
+| 29 | [Diseño de `scripts/release.mjs` no implementado](29-release-script-diseno-no-implementado.md) | both | P1 | `scripts/release.mjs` (ausente) |
 
 ## Orden recomendado
 
 1. **05 + 06** (continuación del hijo): son dos líneas, y hoy el trabajo delegado se queda sin retomar.
 2. **01 + 02 + 03** (cierre del turno): el agente reporta "listo" con trabajo sin hacer.
 3. **20 + 07 + 08 + 09** (background y hallazgos del hijo): ataca directamente los timeouts de tests/builds/reviews.
-4. **11 + 14 + 18** (timeout de provider, persistencia parcial, escritura atómica): evita perder el turno entero.
-5. El resto por prioridad.
+4. **28 + 29** (los P1 nuevos): 28 recupera las tools de un provider dinámico que falló una vez sin
+   reiniciar; 29 copia a `docs/` el diseño de release —hoy solo en un directorio gitignored— antes de que
+   un `git clean -xdf` se lo lleve, y luego lo implementa.
+5. **11 + 14 + 18** (timeout de provider, persistencia parcial, escritura atómica): evita perder el turno entero.
+6. **26 + 27** (spec propio de `generate_image` y decisión de aprobación): la tool nueva es la única nativa
+   sin spec, y su aprobación por prompt parece un bug sin serlo.
+7. El resto por prioridad.
 
 ## Solapamiento con listas existentes
 
@@ -57,6 +70,6 @@ Prioridad P1 = duele hoy; P2 = valioso sin urgencia; P3 = pulido. Área `core` =
 ## Convención
 
 1. Un issue por gap; si un issue se parte durante el diseño, el hijo enlaza al padre.
-2. `Evidencia` cita `archivo:linea` sobre el árbol actual (commit `6818480`). Si el código se mueve, se actualiza la cita al cerrar.
+2. `Evidencia` cita `archivo:linea` sobre el árbol actual (commit `bd96e47`; los 01–22 se escribieron sobre `6818480`). Si el código se mueve, se actualiza la cita al cerrar.
 3. `Criterio de cierre` es observable: nombre de test, salida de comando o comportamiento visible. Nunca "funciona bien".
 4. Al cerrar: marcar `Estado: cerrado`, añadir `hecho:` con el commit y mover el cuerpo al TODO/journal del paquete. No borrar el issue.
