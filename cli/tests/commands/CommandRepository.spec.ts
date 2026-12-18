@@ -87,6 +87,16 @@ const makeContext = (): CommandContext => ({
     pollSpawn: vi.fn(() => undefined),
     listSpawns: vi.fn(() => []),
     cancelSpawn: vi.fn(() => true),
+    retrySpawn: vi.fn((spawnId: string) => ({
+      spawnId,
+      sessionId: "session-1",
+      agentId: "coder",
+      prompt: "task",
+      status: "running" as const,
+      startedAt: "2024-01-01T00:00:00.000Z",
+      retriedFrom: spawnId,
+    })),
+    childHistory: vi.fn(() => []),
     waitSpawn: vi.fn(async () => undefined),
     collectSpawns: vi.fn(async () => []),
     compactSession: vi.fn(async () => true),
@@ -169,6 +179,7 @@ describe("CommandRepository", () => {
       "spawn",
       "children",
       "stop",
+      "retry",
       "join",
     ]);
     expect(commands[0]).not.toHaveProperty("run");
@@ -421,6 +432,23 @@ describe("CommandRepository", () => {
     expect(context.notify).toHaveBeenCalledWith(expect.stringContaining("the result"));
   });
 
+  // Settled child, so /retry has something to offer: the history keeps the
+  // prompt and the status the child ended with.
+  const settledSpawn = (
+    spawnId: string,
+    agentId: string,
+    prompt: string,
+    status: "timedOut" | "error" | "done" | "running" | "cancelled" = "timedOut",
+  ) => ({
+    spawnId,
+    sessionId: "session-1",
+    agentId,
+    prompt,
+    status,
+    startedAt: "2024-01-01T00:00:00.000Z",
+    finishedAt: status === "running" ? undefined : "2024-01-01T00:05:00.000Z",
+  });
+
   const liveSpawn = (spawnId: string, agentId: string, prompt: string) => ({
     spawnId,
     sessionId: "session-1",
@@ -500,6 +528,119 @@ describe("CommandRepository", () => {
     expect(context.harness.cancelSpawn).not.toHaveBeenCalled();
     expect(context.notify).toHaveBeenCalledWith("No running spawned agents to stop");
   });
+  it("retries the child named as an argument", async () => {
+    const repository = new CommandRepository();
+    const context = makeContext();
+
+    await repository.run("/retry spawn-1", context);
+
+    expect(context.flows.ui.select).not.toHaveBeenCalled();
+    expect(context.harness.retrySpawn).toHaveBeenCalledWith("spawn-1");
+    expect(context.notify).toHaveBeenCalledWith("Retrying spawn-1 (coder)");
+  });
+
+  it("retries the only failed child without asking", async () => {
+    const repository = new CommandRepository();
+    const context = makeContext();
+    context.harness.childHistory = vi.fn(() => [settledSpawn("spawn-1", "coder", "task")]);
+
+    await repository.run("/retry", context);
+
+    expect(context.flows.ui.select).not.toHaveBeenCalled();
+    expect(context.harness.retrySpawn).toHaveBeenCalledWith("spawn-1");
+  });
+
+  it("asks which failed child to retry when there are several", async () => {
+    const repository = new CommandRepository();
+    const context = makeContext();
+    context.harness.childHistory = vi.fn(() => [
+      settledSpawn("spawn-1", "coder", "tarea uno"),
+      settledSpawn("spawn-2", "reviewer", "revisar", "error"),
+    ]);
+    context.flows.ui.select = vi.fn(async () => "spawn-2");
+
+    await repository.run("/retry", context);
+
+    expect(context.flows.ui.select).toHaveBeenCalledWith({
+      message: "Select the agent to retry:",
+      options: [
+        { id: "spawn-2", label: "spawn-2 · reviewer · revisar" },
+        { id: "spawn-1", label: "spawn-1 · coder · tarea uno" },
+      ],
+    });
+    expect(context.harness.retrySpawn).toHaveBeenCalledWith("spawn-2");
+  });
+
+  it("does not retry when the picker is canceled", async () => {
+    const repository = new CommandRepository();
+    const context = makeContext();
+    context.harness.childHistory = vi.fn(() => [
+      settledSpawn("spawn-1", "coder", "tarea uno"),
+      settledSpawn("spawn-2", "reviewer", "revisar", "error"),
+    ]);
+    context.flows.ui.select = vi.fn(async () => undefined);
+
+    await repository.run("/retry", context);
+
+    expect(context.harness.retrySpawn).not.toHaveBeenCalled();
+    expect(context.notify).toHaveBeenCalledWith("Retry canceled");
+  });
+
+  it("reports when there is nothing failed to retry", async () => {
+    const repository = new CommandRepository();
+    const context = makeContext();
+    context.harness.childHistory = vi.fn(() => [
+      settledSpawn("spawn-1", "coder", "done one", "done"),
+      settledSpawn("spawn-2", "coder", "still going", "running"),
+      settledSpawn("spawn-3", "coder", "gave up", "cancelled"),
+    ]);
+
+    await repository.run("/retry", context);
+
+    expect(context.flows.ui.select).not.toHaveBeenCalled();
+    expect(context.harness.retrySpawn).not.toHaveBeenCalled();
+    expect(context.notify).toHaveBeenCalledWith("No failed children to retry");
+  });
+
+  it("says why a retry failed", async () => {
+    const repository = new CommandRepository();
+    const context = makeContext();
+    context.harness.retrySpawn = vi.fn(() => {
+      throw new Error("Unknown spawn: nope");
+    });
+
+    await repository.run("/retry nope", context);
+
+    expect(context.notify).toHaveBeenCalledWith("Retry failed: Unknown spawn: nope");
+  });
+
+  it("hides a child that already has a retry in history", async () => {
+    const repository = new CommandRepository();
+    const context = makeContext();
+    context.harness.childHistory = vi.fn(() => [
+      settledSpawn("spawn-1", "coder", "tarea uno"),
+      { ...settledSpawn("spawn-2", "coder", "tarea uno"), retriedFrom: "spawn-1" },
+    ]);
+
+    await repository.run("/retry", context);
+
+    expect(context.flows.ui.select).not.toHaveBeenCalled();
+    expect(context.harness.retrySpawn).toHaveBeenCalledWith("spawn-2");
+  });
+
+  it("offers a child restored from a previous run", async () => {
+    const repository = new CommandRepository();
+    const context = makeContext();
+    // Nothing live: the child only exists in the persisted history.
+    context.harness.listSpawns = vi.fn(() => []);
+    context.harness.childHistory = vi.fn(() => [settledSpawn("spawn-9", "coder", "tarea vieja")]);
+
+    await repository.run("/retry spawn-9", context);
+
+    expect(context.harness.retrySpawn).toHaveBeenCalledWith("spawn-9");
+    expect(context.notify).toHaveBeenCalledWith("Retrying spawn-9 (coder)");
+  });
+
   it("reports unknown spawn ids on join", async () => {
     const repository = new CommandRepository();
     const context = makeContext();

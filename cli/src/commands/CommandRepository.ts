@@ -6,6 +6,7 @@ import type {
   SkillSummary,
   SpawnHandle,
 } from "@racso2609/core";
+import { retryable } from "@racso2609/core";
 import type { Flows } from "@/flows";
 import { oneLine } from "@/ui/outcome";
 import {
@@ -371,6 +372,44 @@ const BUILT_IN_COMMANDS: CommandDefinition[] = [
     },
   },
   {
+    name: "retry",
+    description: "Retry a failed spawned agent: /retry [spawnId]",
+    run: async (context, args) => {
+      const [spawnId] = args;
+
+      if (spawnId) {
+        retrySpawn(context, spawnId);
+        return;
+      }
+
+      const candidates = retryableSpawns(context);
+      if (!candidates.length) {
+        context.notify("No failed children to retry");
+        return;
+      }
+
+      // One candidate is not a choice: same shortcut as /stop.
+      if (candidates.length === 1) {
+        retrySpawn(context, candidates[0]!.spawnId);
+        return;
+      }
+
+      const chosen = await context.flows.ui.select({
+        message: "Select the agent to retry:",
+        options: candidates.map((spawn) => ({
+          id: spawn.spawnId,
+          label: `${spawn.spawnId} · ${spawn.agentId} · ${oneLine(spawn.prompt)}`,
+        })),
+      });
+      if (!chosen) {
+        context.notify("Retry canceled");
+        return;
+      }
+
+      retrySpawn(context, chosen);
+    },
+  },
+  {
     name: "join",
     description: "Wait for a spawned agent and show its result",
     run: async (context, args) => {
@@ -511,6 +550,31 @@ const stopSpawn = (context: CommandContext, spawnId: string) => {
   }
 
   context.notify(`Unknown or already finished child: ${spawnId}`);
+};
+
+// Failed children worth relaunching, newest first. `childHistory()` is used
+// instead of `listSpawns()` because a child restored by /resume is a candidate
+// even if it is not live. A child that already has a retry is dropped: a second
+// retry would launch the same work again on top of the first one.
+const retryableSpawns = (context: CommandContext) => {
+  const history = context.harness.childHistory();
+  const alreadyRetried = new Set(history.map((spawn) => spawn.retriedFrom));
+
+  return history
+    .slice()
+    .reverse()
+    .filter((spawn) => retryable(spawn.status) && !alreadyRetried.has(spawn.spawnId));
+};
+
+// The core decides whether an id may be retried and says why when it may not,
+// so the failure is reported verbatim instead of guessed at here.
+const retrySpawn = (context: CommandContext, spawnId: string) => {
+  try {
+    const handle = context.harness.retrySpawn(spawnId);
+    context.notify(`Retrying ${handle.spawnId} (${handle.agentId})`);
+  } catch (err) {
+    context.notify(`Retry failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
 };
 
 const formatSpawnResult = (spawn: SpawnHandle) => {

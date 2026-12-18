@@ -5,6 +5,7 @@ import type {
   AskOptions,
   IHarness,
   SpawnOptions,
+  RetrySpawnOptions,
 } from "@/contract";
 import { Config } from "@/configuration";
 import { SessionManager } from "@/session/SessionManager";
@@ -147,6 +148,10 @@ class Harness implements IHarness {
 
   spawn(agentId: string, prompt: string, options: SpawnOptions = {}) {
     return this.session.spawn(agentId, prompt, options);
+  }
+
+  retrySpawn(spawnId: string, options: RetrySpawnOptions = {}) {
+    return this.session.retrySpawn(spawnId, options);
   }
 
   pollSpawn(spawnId: string): SpawnHandle | undefined {
