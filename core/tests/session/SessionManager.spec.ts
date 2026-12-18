@@ -2707,11 +2707,53 @@ it("refuses a child that already has a retry", async () => {
  const idsAfterRetry = session.childHistory().map((entry) => entry.spawnId);
 
  expect(() => session.retrySpawn(original.spawnId)).toThrow(
- `Spawn already retried: ${original.spawnId} has a retry in the history`,
+ `Spawn already has a retry in the history: ${original.spawnId} was relaunched as ${retry.spawnId}`,
  );
  // Nothing was launched: the history is still the original plus its one retry.
  expect(session.childHistory().map((entry) => entry.spawnId)).toEqual(idsAfterRetry);
  expect(idsAfterRetry).toHaveLength(2);
+});
+
+// One retry per child, not one retry per task: retrying the retry is the
+// legitimate next step of a chain, and the guard has to name the retry that
+// exists so the caller knows which id to retry when the chain fails again.
+it("retries a retry without blocking the chain", async () => {
+stubProvider("child answer");
+const session = makeSession();
+
+const a = session.spawn("coder", "do the thing");
+await session.waitSpawn(a.spawnId);
+
+session.spawnHistory = session
+.childHistory()
+.map((entry) => (entry.spawnId === a.spawnId ? { ...entry, status: "timedOut" as const } : entry));
+
+const b = session.retrySpawn(a.spawnId);
+await session.waitSpawn(b.spawnId);
+
+session.spawnHistory = session
+.childHistory()
+.map((entry) => (entry.spawnId === b.spawnId ? { ...entry, status: "timedOut" as const } : entry));
+
+// Retrying the retry must work: the chain is a and its retries, not a loop.
+const c = session.retrySpawn(b.spawnId);
+await session.waitSpawn(c.spawnId);
+
+expect(b.retriedFrom).toBe(a.spawnId);
+expect(c.retriedFrom).toBe(b.spawnId);
+expect(session.childHistory().map((entry) => entry.spawnId)).toEqual([
+a.spawnId,
+b.spawnId,
+c.spawnId,
+]);
+
+// The guard fires per child and names the retry that already exists.
+expect(() => session.retrySpawn(a.spawnId)).toThrow(
+`Spawn already has a retry in the history: ${a.spawnId} was relaunched as ${b.spawnId}`,
+);
+expect(() => session.retrySpawn(b.spawnId)).toThrow(
+`Spawn already has a retry in the history: ${b.spawnId} was relaunched as ${c.spawnId}`,
+);
 });
 
 // A blank guidance is absent, not an override: an empty string coming from an

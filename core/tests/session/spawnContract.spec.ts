@@ -11,8 +11,10 @@ import type {
 
 // The spawn lifecycle is part of the public surface: consumers (the CLI UI)
 // must import it from the package entrypoint, never from the internal session
-// module. These tests fail to typecheck if the re-exports are dropped, and fail
-// at runtime if the event shape drifts.
+// module. The imports below stop compiling if a re-export is dropped, but only
+// when the tests are compiled with tsc: `pnpm -r build` typechecks src/**/*
+// alone and vitest does not typecheck, so nothing in CI enforces it today.
+// What these tests do enforce is the runtime shape of the events.
 describe("spawn contract surface", () => {
   it("exposes the lifecycle statuses", () => {
     const statuses: SpawnStatus[] = ["running", "done", "error", "timedOut", "cancelled"];

@@ -851,8 +851,13 @@ class SessionManagerImpl implements SessionManager {
  // two children on work that only needs one. The picker hides a child that
  // was already retried, but an explicit /retry <spawnId> skips the picker, so
  // the rule is enforced here as well.
- if (this.spawnHistory.some((entry) => entry.retriedFrom === spawnId)) {
- throw new Error(`Spawn already retried: ${spawnId} has a retry in the history`);
+ // The message names the existing retry: when the child just asked about is
+ // itself a retry that failed, the caller needs the id to retry next.
+ const existing = this.spawnHistory.find((entry) => entry.retriedFrom === spawnId);
+ if (existing) {
+ throw new Error(
+ `Spawn already has a retry in the history: ${spawnId} was relaunched as ${existing.spawnId}`,
+ );
  }
 
  return this.spawn(original.agentId, original.prompt, {
