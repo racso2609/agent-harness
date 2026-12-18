@@ -847,9 +847,19 @@ class SessionManagerImpl implements SessionManager {
       );
     }
 
-    return this.spawn(original.agentId, original.prompt, {
+    // A child has at most one retry: relaunching the same task twice would put
+ // two children on work that only needs one. The picker hides a child that
+ // was already retried, but an explicit /retry <spawnId> skips the picker, so
+ // the rule is enforced here as well.
+ if (this.spawnHistory.some((entry) => entry.retriedFrom === spawnId)) {
+ throw new Error(`Spawn already retried: ${spawnId} has a retry in the history`);
+ }
+
+ return this.spawn(original.agentId, original.prompt, {
       context: options.context ?? original.context,
-      guidance: options.guidance ?? DEFAULT_RETRY_GUIDANCE(original),
+       // A blank guidance is absent, not an override: an empty string coming
+ // from an unset config must not switch the standard orientation off.
+ guidance: outcomeText(options.guidance, DEFAULT_RETRY_GUIDANCE(original)),
       retryOf: spawnId,
     });
   }

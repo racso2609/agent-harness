@@ -141,9 +141,12 @@ spawn(agentId: string, prompt: string, options?: { context?: string; guidance?: 
   // terminado, `done` no necesita nada y `cancelled` es un gesto del usuario.
   // Nada se reintenta solo: lo pide el usuario (/retry) y al padre solo se le
   // dice que puede pedirlo. Lee childHistory(), así que también funciona sobre
-  // un hijo restaurado por /resume. Lanza para un id desconocido y para un
-  // status no reintentable, y en ese caso no arranca ningún hijo.
-  retrySpawn(spawnId: string, options?: RetrySpawnOptions): SpawnHandle;
+  // un hijo restaurado por /resume. Lanza para un id desconocido, para un
+ // status no reintentable y para un hijo que ya tiene un reintento en el
+ // historial (un hijo se relanza una vez: dos hijos sobre el mismo trabajo
+ // es justo la duplicación que el retry evita), y en esos casos no arranca
+ // ningún hijo.
+ retrySpawn(spawnId: string, options?: RetrySpawnOptions): SpawnHandle;
   // Hijos de esta sesión persistidos entre ejecuciones, en orden de lanzamiento
   // y de solo lectura tras un /resume. Es el historial que lee retrySpawn().
   childHistory(): SpawnHandle[];

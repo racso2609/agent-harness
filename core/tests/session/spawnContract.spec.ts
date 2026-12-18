@@ -59,28 +59,29 @@ describe("spawn contract surface", () => {
   });
 
   // retrySpawn and the guidance option are part of the public surface: the CLI
-  // reaches them through the package entrypoint. This case fails to typecheck if
-  // either re-export is dropped, which is the whole point of the file.
+  // reaches them through the package entrypoint, so this file documents that
+  // surface and exercises what it exports. The typed assignment below is a
+  // signature check, not a value: it stops compiling if a re-export is dropped
+  // or a signature drifts, but only when the tests are compiled with tsc.
+  // `pnpm -r build` typechecks src/**/* alone and vitest does not typecheck, so
+  // nothing in CI enforces it today.
   it("exposes retrySpawn and the guidance option", () => {
-    // Typed through the interface, so a wrong signature breaks the build here
-    // and not in the CLI that calls it.
-    const retrySpawn: IHarness["retrySpawn"] = (spawnId, options) => ({
-      spawnId,
-      sessionId: "session-1",
-      agentId: "coder",
-      prompt: "implement the plan",
-      status: "running",
-      startedAt: new Date(0).toISOString(),
-      guidance: options?.guidance,
-    });
+    // Signature check only: no stub is built and no value is asserted on it.
+    const retrySpawn: IHarness["retrySpawn"] = undefined as unknown as IHarness["retrySpawn"];
     const options: SpawnOptions = { context: "ctx", guidance: "resume here" };
     const retry: RetrySpawnOptions = { guidance: "resume here" };
-    const handle = retrySpawn("spawn-2", retry);
+    void retrySpawn;
+    void options;
+    void retry;
 
-    expect(handle.guidance).toBe("resume here");
-    expect(options.guidance).toBe("resume here");
-    expect(DEFAULT_RETRY_GUIDANCE({ spawnId: "spawn-1", status: "timedOut" })).toContain("spawn-1");
     expect(retryable("timedOut")).toBe(true);
+    expect(retryable("error")).toBe(true);
     expect(retryable("done")).toBe(false);
+    expect(retryable("running")).toBe(false);
+    expect(retryable("cancelled")).toBe(false);
+    expect(DEFAULT_RETRY_GUIDANCE({ spawnId: "spawn-1", status: "timedOut" })).toContain("spawn-1");
+    expect(DEFAULT_RETRY_GUIDANCE({ spawnId: "spawn-1", status: "timedOut" })).toContain(
+      "timedOut",
+    );
   });
 });

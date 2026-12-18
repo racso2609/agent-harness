@@ -2686,6 +2686,62 @@ expect(session.childHistory().map((entry) => entry.spawnId)).toEqual(idsBefore);
    expect(session.childHistory().map((h) => h.spawnId)).toContain(retry.spawnId);
  });
 
+// A child is relaunched once. The picker hides a child that was already
+// retried, but an explicit /retry <spawnId> goes straight to the manager, so
+// the refusal lives here: a second retry would put two children on the same
+// work and the history has to stay at one retry.
+it("refuses a child that already has a retry", async () => {
+ stubProvider("child answer");
+ const session = makeSession();
+
+ const original = session.spawn("coder", "do the thing");
+ await session.waitSpawn(original.spawnId);
+
+ const timedOut = { ...session.childHistory()[0], status: "timedOut" as const };
+ session.spawnHistory = session
+ .childHistory()
+ .map((entry) => (entry.spawnId === timedOut.spawnId ? timedOut : entry));
+
+ const retry = session.retrySpawn(original.spawnId);
+ await session.waitSpawn(retry.spawnId);
+ const idsAfterRetry = session.childHistory().map((entry) => entry.spawnId);
+
+ expect(() => session.retrySpawn(original.spawnId)).toThrow(
+ `Spawn already retried: ${original.spawnId} has a retry in the history`,
+ );
+ // Nothing was launched: the history is still the original plus its one retry.
+ expect(session.childHistory().map((entry) => entry.spawnId)).toEqual(idsAfterRetry);
+ expect(idsAfterRetry).toHaveLength(2);
+});
+
+// A blank guidance is absent, not an override: an empty string coming from an
+// unset config must not switch the standard orientation off and leave the
+// retry with no orientation at all.
+it("falls back to the standard guidance when the retry guidance is blank", async () => {
+ const chat = stubProvider("child answer");
+ const session = makeSession();
+
+ const original = session.spawn("coder", "do the thing");
+ await session.waitSpawn(original.spawnId);
+
+ const timedOut = { ...session.childHistory()[0], status: "timedOut" as const };
+ session.spawnHistory = session
+ .childHistory()
+ .map((entry) => (entry.spawnId === timedOut.spawnId ? timedOut : entry));
+
+ const retry = session.retrySpawn(original.spawnId, { guidance: " " });
+ await session.waitSpawn(retry.spawnId);
+
+ const settled = session.childHistory().find((entry) => entry.spawnId === retry.spawnId);
+ expect(settled?.guidance).toBe(DEFAULT_RETRY_GUIDANCE(timedOut));
+ // And it really reached the child, ahead of its own task.
+ const history = chat.mock.calls.at(-1)?.[0] ?? [];
+ expect(history).toContainEqual({
+ role: "user",
+ content: `${DEFAULT_RETRY_GUIDANCE(timedOut)}\n\ndo the thing`,
+ });
+});
+
 // The hint is the only thing the parent can act on after a failure, and a
 // done or cancelled child must not advertise a retry that does not exist.
 it("adds the retry hint to a failed child message", async () => {
@@ -2788,7 +2844,9 @@ expect(receivedPrompt(chat)).not.toContain("Este es un reintento");
 });
 
 // A retry is the same task, so it inherits the context the original was
-// launched with; only an explicit override replaces it.
+// launched with; only an explicit override replaces it. Each retry stands on
+// its own original: a child is relaunched once, so the override needs a second
+// failed child to be exercised.
 it("inherits the context of the original child", async () => {
 // A fresh stub per retry: each child call opens its own provider, so the
 // latest chat spy is the one that saw the prompt of the latest retry.
@@ -2811,11 +2869,26 @@ session.childHistory().find((entry) => entry.spawnId === original.spawnId)!,
 
 expect(receivedPrompt(chat)).toBe(`${guidance}\n\nshared ctx\n\ndo the thing`);
 
-const overrideChat = stubProvider("ok");
-const overridden = session.retrySpawn(original.spawnId, { context: "new ctx" });
-await session.waitSpawn(overridden.spawnId);
+// A second failed child to override the context of: the first one already
+// has its retry.
+const other = session.spawn("coder", "do the thing", { context: "shared ctx" });
+await session.waitSpawn(other.spawnId);
+session.spawnHistory = session
+.childHistory()
+.map((entry) =>
+entry.spawnId === other.spawnId ? { ...entry, status: "timedOut" as const } : entry,
+);
 
-expect(receivedPrompt(overrideChat)).toBe(`${guidance}\n\nnew ctx\n\ndo the thing`);
+const overrideChat = stubProvider("ok");
+const overridden = session.retrySpawn(other.spawnId, { context: "new ctx" });
+await session.waitSpawn(overridden.spawnId);
+// Derived from the child this retry stands on, so the expectation follows
+// whichever original was relaunched.
+const otherGuidance = DEFAULT_RETRY_GUIDANCE(
+session.childHistory().find((entry) => entry.spawnId === other.spawnId)!,
+);
+
+expect(receivedPrompt(overrideChat)).toBe(`${otherGuidance}\n\nnew ctx\n\ndo the thing`);
 expect(receivedPrompt(overrideChat)).not.toContain("shared ctx");
 });
 
